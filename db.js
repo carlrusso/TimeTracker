@@ -1,12 +1,23 @@
 import Database from 'better-sqlite3';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, isAbsolute, resolve } from 'node:path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // The SQLite database lives next to the server as a single file. Back it up by
-// copying data.db; delete it to start fresh.
-export const db = new Database(join(__dirname, 'data.db'));
+// copying data.db; delete it to start fresh. Set TT_DB to point a process at a
+// different file (e.g. a throwaway dev database via `npm run dev`) so it can
+// never collide with the database the live app is using.
+export const DB_PATH = process.env.TT_DB
+  ? (isAbsolute(process.env.TT_DB) ? process.env.TT_DB : resolve(__dirname, process.env.TT_DB))
+  : join(__dirname, 'data.db');
+
+// timeout: how long a write waits on a locked database before giving up. The
+// default is 5000ms — and because better-sqlite3 is synchronous, a single lock
+// collision would freeze the entire server for those 5 seconds. Keep it short so
+// contention degrades into a fast, catchable error instead of an unresponsive
+// process. (The real fix is to never point two servers at one file.)
+export const db = new Database(DB_PATH, { timeout: 250 });
 
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');

@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { db } from './db.js';
+import { db, DB_PATH } from './db.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4321;
@@ -400,6 +400,53 @@ app.get('/api/export.csv', (req, res) => {
   res.send('﻿' + lines.join('\r\n')); // BOM so Excel reads UTF-8
 });
 
-app.listen(PORT, () => {
-  console.log(`\n  ⏱  TimeTracker running at  http://localhost:${PORT}\n`);
+// Map SQLite lock contention to a clean 503 instead of an unhandled 500. Because
+// every DB call here is synchronous, a SQLITE_BUSY thrown in a route handler is
+// caught by Express and routed here.
+app.use((err, req, res, next) => {
+  if (err && (err.code === 'SQLITE_BUSY' || err.code === 'SQLITE_BUSY_SNAPSHOT')) {
+    return res
+      .status(503)
+      .json({ error: 'Database is busy — another process may be writing. Try again.' });
+  }
+  console.error(err);
+  res.status(500).json({ error: 'Internal server error.' });
 });
+
+const server = app.listen(PORT, () => {
+  console.log(`\n  ⏱  TimeTracker running at  http://localhost:${PORT}`);
+  console.log(`     database: ${DB_PATH}\n`);
+});
+
+// Fail loudly (and with advice) instead of dumping an unhandled EADDRINUSE stack.
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(
+      `\n  ✗ Port ${PORT} is already in use — another TimeTracker (or the live preview) is\n` +
+        `    probably running. Stop it, or start this one elsewhere:  PORT=4322 npm start\n`
+    );
+    process.exit(1);
+  }
+  throw err;
+});
+
+// Clean shutdown: stop accepting connections, then close the database so the WAL
+// is checkpointed back into the main file (prevents the WAL from growing
+// unbounded across restarts, which is what unclean Ctrl-C kills were doing).
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\n  ${signal} received — shutting down…`);
+  server.close(() => {
+    db.close();
+    process.exit(0);
+  });
+  // Don't wait forever on a stuck connection.
+  setTimeout(() => {
+    db.close();
+    process.exit(0);
+  }, 2000).unref();
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

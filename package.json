@@ -5,7 +5,8 @@
   "type": "module",
   "description": "A simple local time tracker: projects, timers, and daily notes.",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "dev": "TT_DB=data.dev.db PORT=4322 node server.js"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",
