@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TimeTracker</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">⏱</span>
+      <h1>TimeTracker</h1>
+    </div>
+
+    <div id="dayControls" class="day-controls">
+      <div class="day-picker">
+        <button id="prevDay" class="ghost" title="Previous day" aria-label="Previous day">‹</button>
+        <input type="date" id="dateInput" />
+        <button id="nextDay" class="ghost" title="Next day" aria-label="Next day">›</button>
+        <button id="todayBtn" class="ghost today-btn">Today</button>
+      </div>
+      <div class="day-total">
+        <span class="label">Day total</span>
+        <span id="dayTotal" class="value">0:00:00</span>
+      </div>
+    </div>
+
+    <nav class="views">
+      <button id="navTracker" class="ghost">⏱ Track</button>
+      <button id="navSummary" class="ghost">📊 Summary</button>
+      <button id="navManage" class="ghost">⚙ Manage</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Daily tracking -->
+    <section id="trackerView">
+      <div id="projects" class="projects"></div>
+      <p id="empty" class="empty" hidden>No projects yet. Add one from <strong>⚙ Manage</strong>.</p>
+    </section>
+
+    <!-- Weekly summary -->
+    <section id="summaryView" hidden>
+      <div class="view-head">
+        <button id="prevWeek" class="ghost" title="Previous week">‹</button>
+        <h2 id="weekLabel">Week</h2>
+        <button id="nextWeek" class="ghost" title="Next week">›</button>
+        <button id="thisWeekBtn" class="ghost">This week</button>
+        <span class="spacer"></span>
+        <button id="exportWeekBtn">⤓ Export week</button>
+        <button id="exportAllBtn" class="ghost">Export all</button>
+      </div>
+      <div id="summaryTable" class="summary-wrap"></div>
+    </section>
+
+    <!-- Manage projects -->
+    <section id="manageView" hidden>
+      <h2 class="view-title">Manage projects</h2>
+      <form id="addForm" class="add-project">
+        <input id="projectName" type="text" placeholder="New project name…" autocomplete="off" />
+        <button type="submit">Add project</button>
+      </form>
+
+      <h3 class="section-label">Active</h3>
+      <div id="activeList" class="manage-list"></div>
+      <p id="activeEmpty" class="empty" hidden>No active projects.</p>
+
+      <h3 class="section-label">Archived</h3>
+      <p class="hint">Restore a project to bring it back, or permanently delete it along with all of
+        its time entries and notes. Permanent deletion can't be undone.</p>
+      <div id="archivedList" class="manage-list"></div>
+      <p id="archivedEmpty" class="empty" hidden>Nothing in the archive.</p>
+    </section>
+  </main>
+
+  <!-- Time-entry editor -->
+  <div id="entryModal" class="modal-backdrop" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="entryModalTitle"></h3>
+        <button id="entryModalClose" class="ghost" aria-label="Close">✕</button>
+      </div>
+      <div id="entryList" class="entry-list"></div>
+      <p id="entryEmpty" class="entry-empty" hidden>No time entries for this day yet.</p>
+      <div class="entry-add">
+        <h4>Add an entry</h4>
+        <div class="entry-row">
+          <input type="time" step="1" id="newStart" />
+          <span class="arrow">→</span>
+          <input type="time" step="1" id="newEnd" />
+          <button id="addEntryBtn">Add</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

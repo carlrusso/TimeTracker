@@ -1,0 +1,509 @@
+// ---- tiny helpers ---------------------------------------------------------
+
+const $ = (sel) => document.querySelector(sel);
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function todayStr() {
+  const d = new Date();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+function addDays(dateStr, n) {
+  const [y, mo, d] = dateStr.split('-').map(Number);
+  const nd = new Date(y, mo - 1, d + n);
+  const mm = String(nd.getMonth() + 1).padStart(2, '0');
+  const dd = String(nd.getDate()).padStart(2, '0');
+  return `${nd.getFullYear()}-${mm}-${dd}`;
+}
+
+function formatDuration(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+// Hours:minutes, for compact table cells. Returns '' for zero.
+function formatHM(ms) {
+  if (ms <= 0) return '';
+  const total = Math.floor(ms / 60000);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+// Compact form for archive summaries, e.g. "2h 14m".
+function formatShort(ms) {
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m`;
+  return `${total}s`;
+}
+
+// Local "HH:MM:SS" for an epoch ms.
+function msToTimeStr(ms) {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map((n) => String(n).padStart(2, '0'))
+    .join(':');
+}
+
+// Combine the selected day with a "HH:MM[:SS]" string into epoch ms (local time).
+function timeStrToMs(dateStr, timeStr) {
+  const [y, mo, d] = dateStr.split('-').map(Number);
+  const [h, mi, s = 0] = timeStr.split(':').map(Number);
+  return new Date(y, mo - 1, d, h, mi, s, 0).getTime();
+}
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  return res.json();
+}
+
+// ---- state ----------------------------------------------------------------
+
+let selectedDate = todayStr();
+let selectedWeek = todayStr(); // any date within the week shown in the summary
+let currentView = 'tracker';
+let state = { date: selectedDate, today: true, activeEntry: null, projects: [] };
+let summary = null; // last loaded summary payload (for export range)
+const pendingNoteTimers = new Map(); // projectId -> timeout handle
+let modalProjectId = null; // project whose entries are open in the editor
+
+// ---- view switching -------------------------------------------------------
+
+function showView(name) {
+  currentView = name;
+  $('#trackerView').hidden = name !== 'tracker';
+  $('#summaryView').hidden = name !== 'summary';
+  $('#manageView').hidden = name !== 'manage';
+  $('#dayControls').hidden = name !== 'tracker';
+  $('#navTracker').classList.toggle('active', name === 'tracker');
+  $('#navSummary').classList.toggle('active', name === 'summary');
+  $('#navManage').classList.toggle('active', name === 'manage');
+
+  if (name === 'tracker') load();
+  else if (name === 'summary') loadSummary();
+  else loadManage();
+}
+
+// ---- daily tracking view --------------------------------------------------
+
+async function load() {
+  await flushNotes();
+  state = await api('GET', `/api/state?date=${selectedDate}`);
+  $('#dateInput').value = state.date;
+  render();
+}
+
+function liveDelta() {
+  if (state.today && state.activeEntry) return Date.now() - state.activeEntry.startTime;
+  return 0;
+}
+
+function projectLiveMs(p) {
+  const isActive = state.activeEntry && state.activeEntry.projectId === p.id;
+  return p.trackedMs + (isActive && state.today ? liveDelta() : 0);
+}
+
+function dayTotalMs() {
+  return state.projects.reduce((sum, p) => sum + projectLiveMs(p), 0);
+}
+
+function tick() {
+  if (currentView !== 'tracker' || !state.activeEntry) return;
+  for (const p of state.projects) {
+    const el = document.querySelector(`.project[data-id="${p.id}"] .project-time`);
+    if (el) el.textContent = formatDuration(projectLiveMs(p));
+  }
+  $('#dayTotal').textContent = formatDuration(dayTotalMs());
+}
+
+function render() {
+  const wrap = $('#projects');
+  wrap.innerHTML = '';
+  $('#empty').hidden = state.projects.length > 0;
+  $('#dayTotal').textContent = formatDuration(dayTotalMs());
+
+  for (const p of state.projects) {
+    const isActive = state.activeEntry && state.activeEntry.projectId === p.id;
+    const card = document.createElement('div');
+    card.className = 'project' + (isActive ? ' running' : '');
+    card.dataset.id = p.id;
+    card.innerHTML = `
+      <div class="project-top">
+        <h2 class="project-name"></h2>
+        <span class="project-time">${formatDuration(projectLiveMs(p))}</span>
+      </div>
+      <div class="project-actions">
+        ${
+          state.today
+            ? `<button class="toggle ${isActive ? 'running' : 'start'}">${isActive ? 'Stop' : 'Start'}</button>`
+            : ''
+        }
+        <button class="edit-btn" title="Edit time entries">🕑 Edit</button>
+      </div>
+      <div class="note-wrap">
+        <textarea placeholder="What did you accomplish on this project today?"></textarea>
+        <span class="saved-tag">Saved ✓</span>
+      </div>`;
+
+    card.querySelector('.project-name').textContent = p.name;
+    card.querySelector('textarea').value = p.note;
+
+    if (state.today) {
+      card.querySelector('.toggle').addEventListener('click', () => toggle(p.id, isActive));
+    }
+    card.querySelector('.edit-btn').addEventListener('click', () => openEntryModal(p));
+
+    const ta = card.querySelector('textarea');
+    ta.addEventListener('input', () => scheduleNoteSave(p.id, ta));
+    ta.addEventListener('blur', () => saveNote(p.id, ta.value));
+
+    wrap.appendChild(card);
+  }
+}
+
+async function toggle(projectId, isActive) {
+  if (isActive) await api('POST', '/api/stop');
+  else await api('POST', `/api/projects/${projectId}/start`);
+  await load();
+}
+
+// ---- manage view ----------------------------------------------------------
+
+async function loadManage() {
+  const [active, archived] = await Promise.all([
+    api('GET', '/api/state'),
+    api('GET', '/api/archived'),
+  ]);
+
+  const activeWrap = $('#activeList');
+  activeWrap.innerHTML = '';
+  $('#activeEmpty').hidden = active.projects.length > 0;
+  for (const p of active.projects) {
+    const row = document.createElement('div');
+    row.className = 'manage-row';
+    row.innerHTML = `<span class="manage-name"></span><button class="archive-btn ghost">Archive</button>`;
+    row.querySelector('.manage-name').textContent = p.name;
+    row.querySelector('.archive-btn').addEventListener('click', () => archiveProject(p));
+    activeWrap.appendChild(row);
+  }
+
+  const archWrap = $('#archivedList');
+  archWrap.innerHTML = '';
+  $('#archivedEmpty').hidden = archived.projects.length > 0;
+  for (const p of archived.projects) {
+    const row = document.createElement('div');
+    row.className = 'manage-row archived';
+    row.innerHTML = `
+      <div class="manage-info">
+        <span class="manage-name"></span>
+        <span class="manage-meta"></span>
+      </div>
+      <button class="restore-btn">Restore</button>
+      <button class="purge-btn">Delete permanently</button>`;
+    row.querySelector('.manage-name').textContent = p.name;
+    row.querySelector('.manage-meta').textContent =
+      `${formatShort(p.totalMs)} · ${p.entryCount} ${p.entryCount === 1 ? 'entry' : 'entries'} · ${p.noteCount} ${p.noteCount === 1 ? 'note' : 'notes'}`;
+    row.querySelector('.restore-btn').addEventListener('click', () => restoreProject(p));
+    row.querySelector('.purge-btn').addEventListener('click', () => purgeProject(p));
+    archWrap.appendChild(row);
+  }
+}
+
+async function addProject(name) {
+  await api('POST', '/api/projects', { name });
+  await loadManage();
+}
+
+async function archiveProject(p) {
+  if (!confirm(`Archive "${p.name}"? You can restore or permanently delete it from the Archived section.`)) return;
+  await api('DELETE', `/api/projects/${p.id}`);
+  await loadManage();
+}
+
+async function restoreProject(p) {
+  await api('POST', `/api/projects/${p.id}/restore`);
+  await loadManage();
+}
+
+async function purgeProject(p) {
+  if (!confirm(`Permanently delete "${p.name}" and all of its time entries and notes? This cannot be undone.`)) return;
+  await api('DELETE', `/api/projects/${p.id}/purge`);
+  await loadManage();
+}
+
+// ---- weekly summary view --------------------------------------------------
+
+function weekRangeLabel(start, end) {
+  const [, sm, sd] = start.split('-').map(Number);
+  const [ey, em, ed] = end.split('-').map(Number);
+  const left = `${MONTHS[sm - 1]} ${sd}`;
+  const right = `${MONTHS[em - 1]} ${ed}, ${ey}`;
+  return `${left} – ${right}`;
+}
+
+async function loadSummary() {
+  summary = await api('GET', `/api/summary?week=${selectedWeek}`);
+  $('#weekLabel').textContent = weekRangeLabel(summary.weekStart, summary.weekEnd);
+  renderSummary(summary);
+}
+
+function renderSummary(data) {
+  const wrap = $('#summaryTable');
+  if (data.projects.length === 0) {
+    wrap.innerHTML = `<p class="empty">No time tracked this week.</p>`;
+    return;
+  }
+
+  const head = data.days
+    .map((d, i) => {
+      const day = Number(d.split('-')[2]);
+      const isToday = d === data.today;
+      return `<th class="${isToday ? 'is-today' : ''}">${WEEKDAYS[i]}<span class="th-date">${day}</span></th>`;
+    })
+    .join('');
+
+  const body = data.projects
+    .map((p) => {
+      const cells = p.daily
+        .map((ms, i) => {
+          const isToday = data.days[i] === data.today;
+          return `<td class="${isToday ? 'is-today' : ''}">${formatHM(ms) || '<span class="zero">–</span>'}</td>`;
+        })
+        .join('');
+      const tag = p.archived ? ' <span class="arch-tag">archived</span>' : '';
+      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${formatHM(p.total) || '0:00'}</td></tr>`;
+    })
+    .join('');
+
+  const footCells = data.dailyTotals
+    .map((ms, i) => {
+      const isToday = data.days[i] === data.today;
+      return `<td class="${isToday ? 'is-today' : ''}">${formatHM(ms) || '<span class="zero">–</span>'}</td>`;
+    })
+    .join('');
+
+  wrap.innerHTML = `
+    <table class="summary">
+      <thead><tr><th class="row-name">Project</th>${head}<th class="row-total">Total</th></tr></thead>
+      <tbody>${body}</tbody>
+      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${formatHM(data.grandTotal) || '0:00'}</td></tr></tfoot>
+    </table>`;
+
+  // Fill project names safely (avoid HTML injection from names).
+  wrap.querySelectorAll('tbody .row-name span').forEach((el, i) => {
+    el.textContent = data.projects[i].name;
+  });
+}
+
+function exportCsv(from, to) {
+  const qs = from && to ? `?from=${from}&to=${to}` : '';
+  window.location.href = `/api/export.csv${qs}`;
+}
+
+// ---- time-entry editor (modal) -------------------------------------------
+
+async function openEntryModal(project) {
+  modalProjectId = project.id;
+  $('#entryModalTitle').textContent = `${project.name} — ${selectedDate}`;
+  $('#newStart').value = '';
+  $('#newEnd').value = '';
+  $('#entryModal').hidden = false;
+  await renderEntries();
+}
+
+function closeEntryModal() {
+  $('#entryModal').hidden = true;
+  modalProjectId = null;
+}
+
+async function renderEntries() {
+  const { entries } = await api(
+    'GET',
+    `/api/projects/${modalProjectId}/entries?date=${selectedDate}`
+  );
+  const list = $('#entryList');
+  list.innerHTML = '';
+  $('#entryEmpty').hidden = entries.length > 0;
+
+  for (const e of entries) {
+    const running = e.endTime == null;
+    const row = document.createElement('div');
+    row.className = 'entry-row' + (running ? ' running' : '');
+    row.dataset.id = e.id;
+    row.innerHTML = `
+      <input type="time" step="1" class="entry-start" value="${msToTimeStr(e.startTime)}" />
+      <span class="arrow">→</span>
+      ${
+        running
+          ? `<span class="entry-running">running</span>`
+          : `<input type="time" step="1" class="entry-end" value="${msToTimeStr(e.endTime)}" />`
+      }
+      <span class="entry-dur">${formatDuration((running ? Date.now() : e.endTime) - e.startTime)}</span>
+      <button class="entry-save">Save</button>
+      <button class="entry-del" title="Delete entry">🗑</button>`;
+
+    row.querySelector('.entry-save').addEventListener('click', () => saveEntry(e.id, row, running));
+    row.querySelector('.entry-del').addEventListener('click', () => deleteEntry(e.id));
+    list.appendChild(row);
+  }
+}
+
+async function saveEntry(id, row, running) {
+  const startStr = row.querySelector('.entry-start').value;
+  if (!startStr) return alert('A start time is required.');
+  const body = { startTime: timeStrToMs(selectedDate, startStr) };
+  if (!running) {
+    const endStr = row.querySelector('.entry-end').value;
+    if (!endStr) return alert('An end time is required.');
+    body.endTime = timeStrToMs(selectedDate, endStr);
+  }
+  try {
+    await api('PUT', `/api/entries/${id}`, body);
+  } catch (err) {
+    return alert(err.message);
+  }
+  await renderEntries();
+  await load();
+}
+
+async function deleteEntry(id) {
+  if (!confirm('Delete this time entry?')) return;
+  await api('DELETE', `/api/entries/${id}`);
+  await renderEntries();
+  await load();
+}
+
+async function addEntry() {
+  const startStr = $('#newStart').value;
+  const endStr = $('#newEnd').value;
+  if (!startStr || !endStr) return alert('Enter both a start and end time.');
+  try {
+    await api('POST', `/api/projects/${modalProjectId}/entries`, {
+      startTime: timeStrToMs(selectedDate, startStr),
+      endTime: timeStrToMs(selectedDate, endStr),
+    });
+  } catch (err) {
+    return alert(err.message);
+  }
+  $('#newStart').value = '';
+  $('#newEnd').value = '';
+  await renderEntries();
+  await load();
+}
+
+// ---- notes (debounced autosave) ------------------------------------------
+
+function scheduleNoteSave(projectId, textarea) {
+  clearTimeout(pendingNoteTimers.get(projectId));
+  pendingNoteTimers.set(
+    projectId,
+    setTimeout(() => saveNote(projectId, textarea.value, textarea), 700)
+  );
+}
+
+async function saveNote(projectId, content, textarea) {
+  clearTimeout(pendingNoteTimers.get(projectId));
+  pendingNoteTimers.delete(projectId);
+  const proj = state.projects.find((p) => p.id === projectId);
+  if (proj) proj.note = content;
+  await api('PUT', `/api/projects/${projectId}/note`, { date: selectedDate, content });
+  if (textarea) {
+    const tag = textarea.parentElement.querySelector('.saved-tag');
+    tag.classList.add('show');
+    setTimeout(() => tag.classList.remove('show'), 1200);
+  }
+}
+
+async function flushNotes() {
+  const ids = [...pendingNoteTimers.keys()];
+  for (const id of ids) {
+    const ta = document.querySelector(`.project[data-id="${id}"] textarea`);
+    if (ta) await saveNote(id, ta.value);
+  }
+}
+
+// ---- wiring ---------------------------------------------------------------
+
+function shiftDate(days) {
+  selectedDate = addDays(selectedDate, days);
+  load();
+}
+
+$('#addForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = $('#projectName');
+  const name = input.value.trim();
+  if (!name) return;
+  input.value = '';
+  addProject(name);
+});
+
+$('#navTracker').addEventListener('click', () => showView('tracker'));
+$('#navSummary').addEventListener('click', () => showView('summary'));
+$('#navManage').addEventListener('click', () => showView('manage'));
+
+$('#prevDay').addEventListener('click', () => shiftDate(-1));
+$('#nextDay').addEventListener('click', () => shiftDate(1));
+$('#todayBtn').addEventListener('click', () => {
+  selectedDate = todayStr();
+  load();
+});
+$('#dateInput').addEventListener('change', (e) => {
+  selectedDate = e.target.value || todayStr();
+  load();
+});
+
+$('#prevWeek').addEventListener('click', () => {
+  selectedWeek = addDays(selectedWeek, -7);
+  loadSummary();
+});
+$('#nextWeek').addEventListener('click', () => {
+  selectedWeek = addDays(selectedWeek, 7);
+  loadSummary();
+});
+$('#thisWeekBtn').addEventListener('click', () => {
+  selectedWeek = todayStr();
+  loadSummary();
+});
+$('#exportWeekBtn').addEventListener('click', () => {
+  if (summary) exportCsv(summary.weekStart, summary.weekEnd);
+});
+$('#exportAllBtn').addEventListener('click', () => exportCsv());
+
+$('#entryModalClose').addEventListener('click', closeEntryModal);
+$('#addEntryBtn').addEventListener('click', addEntry);
+$('#entryModal').addEventListener('click', (e) => {
+  if (e.target.id === 'entryModal') closeEntryModal(); // click outside the dialog
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#entryModal').hidden) closeEntryModal();
+});
+
+window.addEventListener('beforeunload', () => {
+  for (const id of pendingNoteTimers.keys()) {
+    const ta = document.querySelector(`.project[data-id="${id}"] textarea`);
+    if (ta) {
+      navigator.sendBeacon(
+        `/api/projects/${id}/note`,
+        new Blob([JSON.stringify({ date: selectedDate, content: ta.value })], {
+          type: 'application/json',
+        })
+      );
+    }
+  }
+});
+
+setInterval(tick, 1000);
+showView('tracker');

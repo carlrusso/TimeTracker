@@ -1,0 +1,390 @@
+import express from 'express';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { db } from './db.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PORT = process.env.PORT || 4321;
+
+const app = express();
+app.use(express.json());
+app.use(express.static(join(__dirname, 'public')));
+
+// ---- date helpers (all in the server's local timezone) -------------------
+
+function localDate(ms) {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+// [startOfDay, startOfNextDay) in epoch ms for a YYYY-MM-DD string.
+function dayRange(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const start = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+  const end = new Date(y, m - 1, d + 1, 0, 0, 0, 0).getTime();
+  return [start, end];
+}
+
+function isValidDate(s) {
+  return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+}
+
+function addDays(dateStr, n) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return localDate(new Date(y, m - 1, d + n).getTime());
+}
+
+// Monday of the week containing dateStr (weeks run Mon–Sun).
+function mondayOf(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dow = (new Date(y, m - 1, d).getDay() + 6) % 7; // 0=Mon … 6=Sun
+  return addDays(dateStr, -dow);
+}
+
+function msToHMS(ms) {
+  const t = Math.floor(ms / 1000);
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = t % 60;
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function csvField(value) {
+  const s = String(value ?? '');
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+// ---- prepared statements --------------------------------------------------
+
+const stmt = {
+  activeEntry: db.prepare(
+    `SELECT id, project_id AS projectId, start_time AS startTime
+       FROM time_entries WHERE end_time IS NULL
+      ORDER BY start_time DESC LIMIT 1`
+  ),
+  stopAllOpen: db.prepare(`UPDATE time_entries SET end_time = ? WHERE end_time IS NULL`),
+  listProjects: db.prepare(
+    `SELECT id, name FROM projects WHERE archived = 0 ORDER BY name COLLATE NOCASE`
+  ),
+  insertProject: db.prepare(`INSERT INTO projects (name, created_at) VALUES (?, ?)`),
+  archiveProject: db.prepare(`UPDATE projects SET archived = 1 WHERE id = ?`),
+  projectExists: db.prepare(`SELECT id FROM projects WHERE id = ? AND archived = 0`),
+  // Completed time on a given day per project (excludes the running entry).
+  trackedForDay: db.prepare(
+    `SELECT project_id AS projectId, COALESCE(SUM(end_time - start_time), 0) AS ms
+       FROM time_entries
+      WHERE end_time IS NOT NULL AND start_time >= ? AND start_time < ?
+      GROUP BY project_id`
+  ),
+  notesForDay: db.prepare(
+    `SELECT project_id AS projectId, content FROM notes WHERE date = ?`
+  ),
+  upsertNote: db.prepare(
+    `INSERT INTO notes (project_id, date, content, updated_at)
+          VALUES (?, ?, ?, ?)
+     ON CONFLICT(project_id, date)
+     DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`
+  ),
+  insertEntry: db.prepare(
+    `INSERT INTO time_entries (project_id, start_time, created_at) VALUES (?, ?, ?)`
+  ),
+  // Archived (soft-deleted) projects, with a summary of what would be lost.
+  listArchived: db.prepare(
+    `SELECT p.id, p.name,
+            (SELECT COUNT(*) FROM time_entries e WHERE e.project_id = p.id) AS entryCount,
+            (SELECT COALESCE(SUM(end_time - start_time), 0) FROM time_entries e
+               WHERE e.project_id = p.id AND e.end_time IS NOT NULL) AS totalMs,
+            (SELECT COUNT(*) FROM notes n WHERE n.project_id = p.id) AS noteCount
+       FROM projects p
+      WHERE p.archived = 1
+      ORDER BY p.name COLLATE NOCASE`
+  ),
+  restoreProject: db.prepare(`UPDATE projects SET archived = 0 WHERE id = ?`),
+  hardDeleteProject: db.prepare(`DELETE FROM projects WHERE id = ?`),
+  // Individual time entries (for manual editing).
+  entriesForProjectDay: db.prepare(
+    `SELECT id, start_time AS startTime, end_time AS endTime
+       FROM time_entries
+      WHERE project_id = ? AND start_time >= ? AND start_time < ?
+      ORDER BY start_time`
+  ),
+  getEntry: db.prepare(`SELECT id, start_time AS startTime, end_time AS endTime FROM time_entries WHERE id = ?`),
+  insertManualEntry: db.prepare(
+    `INSERT INTO time_entries (project_id, start_time, end_time, created_at) VALUES (?, ?, ?, ?)`
+  ),
+  updateEntry: db.prepare(`UPDATE time_entries SET start_time = ?, end_time = ? WHERE id = ?`),
+  deleteEntry: db.prepare(`DELETE FROM time_entries WHERE id = ?`),
+  stopOpenForProject: db.prepare(
+    `UPDATE time_entries SET end_time = ? WHERE end_time IS NULL AND project_id = ?`
+  ),
+  // For the weekly summary and CSV export.
+  entriesInRange: db.prepare(
+    `SELECT project_id AS projectId, start_time AS startTime, end_time AS endTime
+       FROM time_entries
+      WHERE end_time IS NOT NULL AND start_time >= ? AND start_time < ?`
+  ),
+  allProjects: db.prepare(`SELECT id, name FROM projects`),
+  allCompletedEntries: db.prepare(
+    `SELECT project_id, start_time, end_time FROM time_entries WHERE end_time IS NOT NULL`
+  ),
+  allNotes: db.prepare(`SELECT project_id, date, content FROM notes`),
+};
+
+// ---- API ------------------------------------------------------------------
+
+// Full snapshot for a given day (defaults to today).
+app.get('/api/state', (req, res) => {
+  const date = isValidDate(req.query.date) ? req.query.date : localDate(Date.now());
+  const [start, end] = dayRange(date);
+
+  const projects = stmt.listProjects.all();
+
+  const trackedByProject = new Map();
+  for (const row of stmt.trackedForDay.all(start, end)) {
+    trackedByProject.set(row.projectId, row.ms);
+  }
+  const notesByProject = new Map();
+  for (const row of stmt.notesForDay.all(date)) {
+    notesByProject.set(row.projectId, row.content);
+  }
+
+  res.json({
+    date,
+    today: date === localDate(Date.now()),
+    activeEntry: stmt.activeEntry.get() ?? null,
+    projects: projects.map((p) => ({
+      id: p.id,
+      name: p.name,
+      trackedMs: trackedByProject.get(p.id) ?? 0,
+      note: notesByProject.get(p.id) ?? '',
+    })),
+  });
+});
+
+app.post('/api/projects', (req, res) => {
+  const name = (req.body?.name ?? '').trim();
+  if (!name) return res.status(400).json({ error: 'Project name is required.' });
+  const info = stmt.insertProject.run(name, Date.now());
+  res.status(201).json({ id: info.lastInsertRowid, name });
+});
+
+// Soft delete: move a project to the archive (keeps all its data).
+app.delete('/api/projects/:id', (req, res) => {
+  const id = Number(req.params.id);
+  stmt.stopOpenForProject.run(Date.now(), id); // don't leave a hidden timer running
+  stmt.archiveProject.run(id);
+  res.json({ ok: true });
+});
+
+// List archived (soft-deleted) projects.
+app.get('/api/archived', (req, res) => {
+  res.json({ projects: stmt.listArchived.all() });
+});
+
+// Restore an archived project back into the active list.
+app.post('/api/projects/:id/restore', (req, res) => {
+  stmt.restoreProject.run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// Hard delete: permanently remove a project and all its entries + notes.
+app.delete('/api/projects/:id/purge', (req, res) => {
+  stmt.hardDeleteProject.run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// ---- time entries (manual editing) ---------------------------------------
+
+// List a project's time entries for a given day.
+app.get('/api/projects/:id/entries', (req, res) => {
+  const date = isValidDate(req.query.date) ? req.query.date : localDate(Date.now());
+  const [start, end] = dayRange(date);
+  res.json({ entries: stmt.entriesForProjectDay.all(Number(req.params.id), start, end) });
+});
+
+// Add a manual (completed) entry.
+app.post('/api/projects/:id/entries', (req, res) => {
+  const projectId = Number(req.params.id);
+  if (!stmt.projectExists.get(projectId)) {
+    return res.status(404).json({ error: 'Project not found.' });
+  }
+  const startTime = Number(req.body?.startTime);
+  const endTime = Number(req.body?.endTime);
+  if (!Number.isFinite(startTime) || !Number.isFinite(endTime)) {
+    return res.status(400).json({ error: 'Start and end times are required.' });
+  }
+  if (endTime <= startTime) {
+    return res.status(400).json({ error: 'End time must be after start time.' });
+  }
+  const info = stmt.insertManualEntry.run(projectId, startTime, endTime, Date.now());
+  res.status(201).json({ id: info.lastInsertRowid });
+});
+
+// Edit a time entry. A null/omitted endTime keeps the entry running.
+app.put('/api/entries/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!stmt.getEntry.get(id)) return res.status(404).json({ error: 'Entry not found.' });
+
+  const startTime = Number(req.body?.startTime);
+  if (!Number.isFinite(startTime)) {
+    return res.status(400).json({ error: 'A valid start time is required.' });
+  }
+  const raw = req.body?.endTime;
+  const endTime = raw === null || raw === undefined ? null : Number(raw);
+  if (endTime !== null) {
+    if (!Number.isFinite(endTime)) return res.status(400).json({ error: 'Invalid end time.' });
+    if (endTime <= startTime) {
+      return res.status(400).json({ error: 'End time must be after start time.' });
+    }
+  }
+  stmt.updateEntry.run(startTime, endTime, id);
+  res.json({ ok: true });
+});
+
+// Delete a time entry.
+app.delete('/api/entries/:id', (req, res) => {
+  stmt.deleteEntry.run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// Start timing a project. Stops any currently-running timer first.
+app.post('/api/projects/:id/start', (req, res) => {
+  const projectId = Number(req.params.id);
+  if (!stmt.projectExists.get(projectId)) {
+    return res.status(404).json({ error: 'Project not found.' });
+  }
+  const now = Date.now();
+  stmt.stopAllOpen.run(now);
+  stmt.insertEntry.run(projectId, now, now);
+  res.json({ activeEntry: stmt.activeEntry.get() ?? null });
+});
+
+// Stop whatever timer is running.
+app.post('/api/stop', (req, res) => {
+  stmt.stopAllOpen.run(Date.now());
+  res.json({ ok: true });
+});
+
+// Save the note for a project on a given day.
+app.put('/api/projects/:id/note', (req, res) => {
+  const projectId = Number(req.params.id);
+  const date = req.body?.date;
+  if (!isValidDate(date)) return res.status(400).json({ error: 'Valid date required.' });
+  const content = String(req.body?.content ?? '');
+  stmt.upsertNote.run(projectId, date, content, Date.now());
+  res.json({ ok: true });
+});
+
+// ---- weekly summary -------------------------------------------------------
+
+// Per-project, per-day totals for the week containing ?week=YYYY-MM-DD.
+app.get('/api/summary', (req, res) => {
+  const base = isValidDate(req.query.week) ? req.query.week : localDate(Date.now());
+  const weekStart = mondayOf(base);
+  const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+  const [startMs] = dayRange(days[0]);
+  const [, endMs] = dayRange(days[6]);
+  const dayIndex = new Map(days.map((d, i) => [d, i]));
+
+  const timeByProject = new Map(); // projectId -> ms[7]
+  const bump = (pid, ms, dateStr) => {
+    const idx = dayIndex.get(dateStr);
+    if (idx === undefined) return;
+    if (!timeByProject.has(pid)) timeByProject.set(pid, [0, 0, 0, 0, 0, 0, 0]);
+    timeByProject.get(pid)[idx] += ms;
+  };
+
+  for (const e of stmt.entriesInRange.all(startMs, endMs)) {
+    bump(e.projectId, e.endTime - e.startTime, localDate(e.startTime));
+  }
+  const active = stmt.activeEntry.get();
+  if (active && active.startTime >= startMs && active.startTime < endMs) {
+    bump(active.projectId, Date.now() - active.startTime, localDate(active.startTime));
+  }
+
+  const names = new Map(stmt.allProjects.all().map((p) => [p.id, p.name]));
+  const activeIds = new Set(stmt.listProjects.all().map((p) => p.id));
+  const includeIds = new Set([...activeIds, ...timeByProject.keys()]);
+
+  const projects = [...includeIds]
+    .map((pid) => {
+      const daily = timeByProject.get(pid) || [0, 0, 0, 0, 0, 0, 0];
+      return {
+        id: pid,
+        name: names.get(pid) || `#${pid}`,
+        archived: !activeIds.has(pid),
+        daily,
+        total: daily.reduce((a, b) => a + b, 0),
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const dailyTotals = [0, 0, 0, 0, 0, 0, 0];
+  for (const p of projects) p.daily.forEach((ms, i) => (dailyTotals[i] += ms));
+
+  res.json({
+    weekStart,
+    weekEnd: days[6],
+    days,
+    today: localDate(Date.now()),
+    projects,
+    dailyTotals,
+    grandTotal: dailyTotals.reduce((a, b) => a + b, 0),
+  });
+});
+
+// ---- CSV export -----------------------------------------------------------
+
+// One row per project per day (with time and/or a note). Optional ?from&?to.
+app.get('/api/export.csv', (req, res) => {
+  const from = isValidDate(req.query.from) ? req.query.from : null;
+  const to = isValidDate(req.query.to) ? req.query.to : null;
+  const inRange = (d) => (!from || d >= from) && (!to || d <= to);
+
+  const names = new Map(stmt.allProjects.all().map((p) => [p.id, p.name]));
+  const rows = new Map(); // `${date}|${pid}` -> { date, pid, ms, note }
+  const keyFor = (date, pid) => {
+    const k = `${date}|${pid}`;
+    if (!rows.has(k)) rows.set(k, { date, pid, ms: 0, note: '' });
+    return rows.get(k);
+  };
+
+  for (const e of stmt.allCompletedEntries.all()) {
+    const date = localDate(e.start_time);
+    if (inRange(date)) keyFor(date, e.project_id).ms += e.end_time - e.start_time;
+  }
+  for (const n of stmt.allNotes.all()) {
+    if (n.content && inRange(n.date)) keyFor(n.date, n.project_id).note = n.content;
+  }
+
+  const sorted = [...rows.values()].sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      (names.get(a.pid) || '').localeCompare(names.get(b.pid) || '')
+  );
+
+  const lines = ['Date,Project,Duration,Hours,Note'];
+  for (const r of sorted) {
+    lines.push(
+      [
+        r.date,
+        csvField(names.get(r.pid) || `#${r.pid}`),
+        msToHMS(r.ms),
+        (r.ms / 3600000).toFixed(2),
+        csvField(r.note),
+      ].join(',')
+    );
+  }
+
+  const fname = from && to ? `timetracker_${from}_to_${to}.csv` : 'timetracker_all.csv';
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+  res.send('﻿' + lines.join('\r\n')); // BOM so Excel reads UTF-8
+});
+
+app.listen(PORT, () => {
+  console.log(`\n  ⏱  TimeTracker running at  http://localhost:${PORT}\n`);
+});

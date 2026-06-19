@@ -1,0 +1,14 @@
+{
+  "name": "timetracker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A simple local time tracker: projects, timers, and daily notes.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.8.1",
+    "express": "^4.21.2"
+  }
+}
