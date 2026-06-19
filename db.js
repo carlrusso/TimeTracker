@@ -16,6 +16,7 @@ db.exec(`
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT    NOT NULL,
     archived   INTEGER NOT NULL DEFAULT 0,
+    color      TEXT,
     created_at INTEGER NOT NULL
   );
 
@@ -39,3 +40,9 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_entries_project ON time_entries(project_id);
   CREATE INDEX IF NOT EXISTS idx_entries_start   ON time_entries(start_time);
 `);
+
+// Add the project color column when upgrading a database created before it existed.
+const projectColumns = db.prepare(`PRAGMA table_info(projects)`).all();
+if (!projectColumns.some((c) => c.name === 'color')) {
+  db.exec(`ALTER TABLE projects ADD COLUMN color TEXT`);
+}

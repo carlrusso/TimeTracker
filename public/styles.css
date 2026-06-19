@@ -159,6 +159,35 @@ main { max-width: 1100px; margin: 0 auto; padding: 28px; }
 .manage-row .manage-name { flex: 1; }
 .manage-meta { font-size: 13px; color: var(--muted); }
 .archive-btn { font-size: 13px; padding: 7px 13px; }
+
+/* project color picker (swatches) */
+.swatches { display: flex; align-items: center; gap: 6px; }
+.swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  box-shadow: 0 0 0 1px var(--border);
+  transition: transform 0.08s ease;
+}
+.swatch:hover { transform: scale(1.15); }
+.swatch.selected { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
+.swatch.swatch-none {
+  position: relative;
+  background: var(--surface-2);
+}
+.swatch.swatch-none::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 1px;
+  bottom: 1px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--red);
+  transform: rotate(45deg);
+}
 .restore-btn { background: var(--surface-2); border: 1px solid var(--border); font-size: 13px; padding: 7px 13px; }
 .restore-btn:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
 .purge-btn { background: transparent; color: var(--red); border: 1px solid var(--red); font-size: 13px; padding: 7px 13px; }
@@ -217,13 +246,26 @@ table.summary .zero { color: var(--border); }
 #archivedList { grid-template-columns: 1fr; }
 
 .project {
+  position: relative;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
   box-shadow: var(--shadow);
+  overflow: hidden;
 }
 .project.running { border-color: var(--green); }
+
+/* Left accent stripe tinted with the project's chosen color. */
+.project[data-color]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--project-color, transparent);
+}
 
 /* Compact tile: name + time on top, actions below, note last. */
 .project-top { display: flex; align-items: baseline; gap: 10px; }

@@ -67,10 +67,11 @@ const stmt = {
   ),
   stopAllOpen: db.prepare(`UPDATE time_entries SET end_time = ? WHERE end_time IS NULL`),
   listProjects: db.prepare(
-    `SELECT id, name FROM projects WHERE archived = 0 ORDER BY name COLLATE NOCASE`
+    `SELECT id, name, color FROM projects WHERE archived = 0 ORDER BY name COLLATE NOCASE`
   ),
   insertProject: db.prepare(`INSERT INTO projects (name, created_at) VALUES (?, ?)`),
   archiveProject: db.prepare(`UPDATE projects SET archived = 1 WHERE id = ?`),
+  setProjectColor: db.prepare(`UPDATE projects SET color = ? WHERE id = ?`),
   projectExists: db.prepare(`SELECT id FROM projects WHERE id = ? AND archived = 0`),
   // Completed time on a given day per project (excludes the running entry).
   trackedForDay: db.prepare(
@@ -158,6 +159,7 @@ app.get('/api/state', (req, res) => {
     projects: projects.map((p) => ({
       id: p.id,
       name: p.name,
+      color: p.color ?? null,
       trackedMs: trackedByProject.get(p.id) ?? 0,
       note: notesByProject.get(p.id) ?? '',
     })),
@@ -169,6 +171,19 @@ app.post('/api/projects', (req, res) => {
   if (!name) return res.status(400).json({ error: 'Project name is required.' });
   const info = stmt.insertProject.run(name, Date.now());
   res.status(201).json({ id: info.lastInsertRowid, name });
+});
+
+// Set (or clear) a project's color. Pass null/"" to remove the color.
+app.put('/api/projects/:id/color', (req, res) => {
+  const id = Number(req.params.id);
+  if (!stmt.projectExists.get(id)) return res.status(404).json({ error: 'Project not found.' });
+  const raw = req.body?.color;
+  const color = raw === null || raw === undefined || raw === '' ? null : String(raw);
+  if (color !== null && !/^#[0-9a-fA-F]{6}$/.test(color)) {
+    return res.status(400).json({ error: 'Color must be a #rrggbb hex value.' });
+  }
+  stmt.setProjectColor.run(color, id);
+  res.json({ ok: true });
 });
 
 // Soft delete: move a project to the archive (keeps all its data).
