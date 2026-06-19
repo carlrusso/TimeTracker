@@ -5,7 +5,8 @@
       "name": "timetracker",
       "runtimeExecutable": "npm",
       "runtimeArgs": ["start"],
-      "port": 4321
+      "port": 4321,
+      "autoPort": true
     }
   ]
 }

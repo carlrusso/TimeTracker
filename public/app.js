@@ -4,6 +4,12 @@ const $ = (sel) => document.querySelector(sel);
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+// Preset palette used by the project color picker in the Manage view.
+const PROJECT_COLORS = [
+  '#5b9cff', '#36c275', '#f6c343', '#fb923c',
+  '#ff5c5c', '#f472b6', '#c084fc', '#2dd4bf',
+];
+
 function todayStr() {
   const d = new Date();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -139,6 +145,10 @@ function render() {
     const card = document.createElement('div');
     card.className = 'project' + (isActive ? ' running' : '');
     card.dataset.id = p.id;
+    if (p.color) {
+      card.dataset.color = '';
+      card.style.setProperty('--project-color', p.color);
+    }
     card.innerHTML = `
       <div class="project-top">
         <h2 class="project-name"></h2>
@@ -193,8 +203,12 @@ async function loadManage() {
   for (const p of active.projects) {
     const row = document.createElement('div');
     row.className = 'manage-row';
-    row.innerHTML = `<span class="manage-name"></span><button class="archive-btn ghost">Archive</button>`;
+    row.innerHTML = `
+      <span class="manage-name"></span>
+      <div class="swatches" role="group" aria-label="Project color"></div>
+      <button class="archive-btn ghost">Archive</button>`;
     row.querySelector('.manage-name').textContent = p.name;
+    renderSwatches(row.querySelector('.swatches'), p);
     row.querySelector('.archive-btn').addEventListener('click', () => archiveProject(p));
     activeWrap.appendChild(row);
   }
@@ -223,6 +237,38 @@ async function loadManage() {
 
 async function addProject(name) {
   await api('POST', '/api/projects', { name });
+  await loadManage();
+}
+
+// Build the row of color swatches (plus a "no color" option) for a project.
+function renderSwatches(container, project) {
+  container.innerHTML = '';
+  const current = project.color ?? null;
+
+  const makeSwatch = (color) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'swatch' + (current === color ? ' selected' : '');
+    if (color) {
+      btn.style.background = color;
+      btn.title = 'Set color';
+      btn.setAttribute('aria-label', `Set color ${color}`);
+    } else {
+      btn.classList.add('swatch-none');
+      btn.title = 'No color';
+      btn.setAttribute('aria-label', 'No color');
+    }
+    btn.addEventListener('click', () => setProjectColor(project, color));
+    return btn;
+  };
+
+  container.appendChild(makeSwatch(null)); // clear/none
+  for (const color of PROJECT_COLORS) container.appendChild(makeSwatch(color));
+}
+
+async function setProjectColor(project, color) {
+  project.color = color;
+  await api('PUT', `/api/projects/${project.id}/color`, { color });
   await loadManage();
 }
 
