@@ -2,6 +2,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { db, DB_PATH } from './db.js';
+import { localDate, monthRange, roundTenthMs, summarizeMonth } from './billing.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4321;
@@ -11,14 +12,8 @@ app.use(express.json());
 app.use(express.static(join(__dirname, 'public')));
 
 // ---- date helpers (all in the server's local timezone) -------------------
-
-function localDate(ms) {
-  const d = new Date(ms);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
+// localDate and monthRange live in billing.js so the billing math can be unit
+// tested without booting the server; the rest stay here.
 
 // [startOfDay, startOfNextDay) in epoch ms for a YYYY-MM-DD string.
 function dayRange(dateStr) {
@@ -36,14 +31,6 @@ function isValidMonth(s) {
   return typeof s === 'string' && /^\d{4}-\d{2}$/.test(s);
 }
 
-// [startOfMonth, startOfNextMonth) in epoch ms for a YYYY-MM string.
-function monthRange(monthStr) {
-  const [y, m] = monthStr.split('-').map(Number);
-  const start = new Date(y, m - 1, 1, 0, 0, 0, 0).getTime();
-  const end = new Date(y, m, 1, 0, 0, 0, 0).getTime();
-  return [start, end];
-}
-
 function addDays(dateStr, n) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return localDate(new Date(y, m - 1, d + n).getTime());
@@ -54,13 +41,6 @@ function mondayOf(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   const dow = (new Date(y, m - 1, d).getDay() + 6) % 7; // 0=Mon … 6=Sun
   return addDays(dateStr, -dow);
-}
-
-// Tenth-of-an-hour (6-minute) rounding, the unit used for billing. Mirrors the
-// client helper.
-const TENTH_MS = 6 * 60 * 1000;
-function roundTenthMs(ms) {
-  return Math.round(ms / TENTH_MS) * TENTH_MS;
 }
 
 function msToHMS(ms) {
@@ -314,81 +294,20 @@ app.put('/api/projects/:id/note', (req, res) => {
 
 // ---- monthly billing summary ----------------------------------------------
 
-// Per-project totals AND a per-project-per-day detail breakdown for a calendar
-// month. Time is billed as the sum of each day's time rounded independently to
-// the nearest tenth of an hour. (Rounding per day, then summing — NOT rounding the
-// monthly total — is the figure used for invoicing.) Each detail row carries the
-// day's note so it can stand alone as the breakdown attached to an invoice.
+// Fetch a month's rows from the database and hand them to summarizeMonth(), the
+// pure aggregator in billing.js. All the billing arithmetic lives (and is tested)
+// there; this wrapper just supplies the data.
 function monthlyBilling(monthStr) {
   const [startMs, endMs] = monthRange(monthStr);
-  const firstDate = localDate(startMs);
-  const lastDate = localDate(endMs - 1);
-
-  // `${pid}|${date}` -> { pid, date, ms, note }
-  const cells = new Map();
-  const cellFor = (pid, date) => {
-    const k = `${pid}|${date}`;
-    if (!cells.has(k)) cells.set(k, { pid, date, ms: 0, note: '' });
-    return cells.get(k);
-  };
-
-  for (const e of stmt.entriesInRange.all(startMs, endMs)) {
-    cellFor(e.projectId, localDate(e.startTime)).ms += e.endTime - e.startTime;
-  }
-  const active = stmt.activeEntry.get();
-  if (active && active.startTime >= startMs && active.startTime < endMs) {
-    cellFor(active.projectId, localDate(active.startTime)).ms += Date.now() - active.startTime;
-  }
-  for (const n of stmt.allNotes.all()) {
-    if (n.content && n.date >= firstDate && n.date <= lastDate) {
-      cellFor(n.project_id, n.date).note = n.content;
-    }
-  }
-
-  const names = new Map(stmt.allProjects.all().map((p) => [p.id, p.name]));
-  const activeIds = new Set(stmt.listProjects.all().map((p) => p.id));
-  const nameOf = (pid) => names.get(pid) || `#${pid}`;
-
-  // Per-project totals: sum of each billable day. Only projects with billable
-  // time in the month appear on an invoice summary.
-  const totals = new Map(); // pid -> { billedMs, daysWorked }
-  for (const c of cells.values()) {
-    const billed = roundTenthMs(c.ms);
-    if (billed <= 0) continue; // a day under ~3 min rounds away — not billable
-    const t = totals.get(c.pid) || { billedMs: 0, daysWorked: 0 };
-    t.billedMs += billed;
-    t.daysWorked += 1;
-    totals.set(c.pid, t);
-  }
-
-  const projects = [...totals.entries()]
-    .map(([pid, t]) => ({
-      id: pid,
-      name: nameOf(pid),
-      archived: !activeIds.has(pid),
-      daysWorked: t.daysWorked,
-      billedMs: t.billedMs,
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-  // Daily detail: a row per project-day that has billable time or a note,
-  // chronological, with same-day rows grouped by project name.
-  const detail = [...cells.values()]
-    .map((c) => ({
-      date: c.date,
-      projectId: c.pid,
-      name: nameOf(c.pid),
-      billedMs: roundTenthMs(c.ms),
-      note: c.note,
-    }))
-    .filter((d) => d.billedMs > 0 || d.note)
-    .sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
-
-  return {
-    projects,
-    grandBilledMs: projects.reduce((a, p) => a + p.billedMs, 0),
-    detail,
-  };
+  return summarizeMonth({
+    monthStr,
+    entries: stmt.entriesInRange.all(startMs, endMs),
+    active: stmt.activeEntry.get(),
+    notes: stmt.allNotes.all(),
+    names: new Map(stmt.allProjects.all().map((p) => [p.id, p.name])),
+    activeIds: new Set(stmt.listProjects.all().map((p) => p.id)),
+    now: Date.now(),
+  });
 }
 
 app.get('/api/summary/month', (req, res) => {
