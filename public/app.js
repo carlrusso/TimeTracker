@@ -95,6 +95,7 @@ async function api(method, url, body) {
 
 let selectedDate = todayStr();
 let selectedWeek = todayStr(); // any date within the week shown in the summary
+let selectedMonth = todayStr().slice(0, 7); // YYYY-MM shown in the billing view
 let currentView = 'tracker';
 let state = { date: selectedDate, today: true, activeEntry: null, projects: [] };
 let summary = null; // last loaded summary payload (for export range)
@@ -107,15 +108,19 @@ function showView(name) {
   currentView = name;
   $('#trackerView').hidden = name !== 'tracker';
   $('#summaryView').hidden = name !== 'summary';
+  $('#monthView').hidden = name !== 'month';
   $('#manageView').hidden = name !== 'manage';
   $('#dayControls').hidden = name !== 'tracker';
-  $('#roundControl').hidden = name === 'manage'; // rounding applies to Track & Summary
+  // Rounding applies to Track & Summary; the Month view is always billed rounded.
+  $('#roundControl').hidden = name === 'manage' || name === 'month';
   $('#navTracker').classList.toggle('active', name === 'tracker');
   $('#navSummary').classList.toggle('active', name === 'summary');
+  $('#navMonth').classList.toggle('active', name === 'month');
   $('#navManage').classList.toggle('active', name === 'manage');
 
   if (name === 'tracker') load();
   else if (name === 'summary') loadSummary();
+  else if (name === 'month') loadMonth();
   else loadManage();
 }
 
@@ -381,6 +386,116 @@ function exportCsv(from, to) {
   window.location.href = `/api/export.csv${qs ? `?${qs}` : ''}`;
 }
 
+// ---- monthly billing view -------------------------------------------------
+
+function monthLabel(month) {
+  const [y, m] = month.split('-').map(Number);
+  return `${MONTHS[m - 1]} ${y}`;
+}
+
+// Shift a YYYY-MM string by n months.
+function addMonths(month, n) {
+  const [y, m] = month.split('-').map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+async function loadMonth() {
+  const data = await api('GET', `/api/summary/month?month=${selectedMonth}`);
+  $('#monthLabel').textContent = monthLabel(data.month);
+  renderMonth(data);
+  renderMonthDetail(data.detail);
+}
+
+// "Mon, Jun 19" for a YYYY-MM-DD string.
+function dayLabel(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const wd = WEEKDAYS[(new Date(y, m - 1, d).getDay() + 6) % 7];
+  return `${wd}, ${MONTHS[m - 1]} ${d}`;
+}
+
+function renderMonth(data) {
+  const wrap = $('#monthTable');
+  if (data.projects.length === 0) {
+    wrap.innerHTML = `<p class="empty">No time tracked this month.</p>`;
+    return;
+  }
+
+  const body = data.projects
+    .map((p) => {
+      const tag = p.archived ? ' <span class="arch-tag">archived</span>' : '';
+      return `<tr>
+        <th class="row-name"><span></span>${tag}</th>
+        <td>${p.daysWorked}</td>
+        <td>${formatHM(p.billedMs) || '0:00'}</td>
+        <td class="row-total">${(p.billedMs / 3600000).toFixed(2)}</td>
+      </tr>`;
+    })
+    .join('');
+
+  wrap.innerHTML = `
+    <table class="summary month">
+      <thead><tr>
+        <th class="row-name">Project</th><th>Days</th><th>Time</th>
+        <th class="row-total">Hours</th>
+      </tr></thead>
+      <tbody>${body}</tbody>
+      <tfoot><tr>
+        <th class="row-name">Total</th><td></td>
+        <td>${formatHM(data.grandBilledMs) || '0:00'}</td>
+        <td class="row-total">${(data.grandBilledMs / 3600000).toFixed(2)}</td>
+      </tr></tfoot>
+    </table>`;
+
+  // Fill project names safely (avoid HTML injection from names).
+  wrap.querySelectorAll('tbody .row-name span').forEach((el, i) => {
+    el.textContent = data.projects[i].name;
+  });
+}
+
+// The day-by-day activity log (project, billed time, note) for the month.
+function renderMonthDetail(detail) {
+  const wrap = $('#monthDetail');
+  if (!detail || detail.length === 0) {
+    wrap.innerHTML = `<p class="empty">No daily activity this month.</p>`;
+    return;
+  }
+
+  let lastDate = null;
+  const body = detail
+    .map((d) => {
+      const newDay = d.date !== lastDate;
+      lastDate = d.date;
+      // Show the date only on the first row of each day, for a timesheet feel.
+      const dateCell = newDay ? `<th class="detail-date" data-date="${d.date}"></th>` : '<th></th>';
+      return `<tr class="${newDay ? 'day-start' : ''}">
+        ${dateCell}
+        <td class="detail-proj"><span></span></td>
+        <td>${formatHM(d.billedMs) || '–'}</td>
+        <td class="row-total">${(d.billedMs / 3600000).toFixed(2)}</td>
+        <td class="detail-note"></td>
+      </tr>`;
+    })
+    .join('');
+
+  wrap.innerHTML = `
+    <table class="summary detail">
+      <thead><tr>
+        <th class="detail-date">Date</th><th class="detail-proj">Project</th>
+        <th>Time</th><th class="row-total">Hours</th><th class="detail-note">Note</th>
+      </tr></thead>
+      <tbody>${body}</tbody>
+    </table>`;
+
+  // Fill date/name/note as text to avoid HTML injection from user content.
+  wrap.querySelectorAll('tbody tr').forEach((tr, i) => {
+    const dateTh = tr.querySelector('.detail-date');
+    if (dateTh) dateTh.textContent = dayLabel(detail[i].date);
+    tr.querySelector('.detail-proj span').textContent = detail[i].name;
+    tr.querySelector('.detail-note').textContent = detail[i].note || '';
+  });
+}
+
 // ---- time-entry editor (modal) -------------------------------------------
 
 async function openEntryModal(project) {
@@ -530,6 +645,7 @@ $('#roundToggle').addEventListener('change', (e) => {
 
 $('#navTracker').addEventListener('click', () => showView('tracker'));
 $('#navSummary').addEventListener('click', () => showView('summary'));
+$('#navMonth').addEventListener('click', () => showView('month'));
 $('#navManage').addEventListener('click', () => showView('manage'));
 
 $('#prevDay').addEventListener('click', () => shiftDate(-1));
@@ -559,6 +675,28 @@ $('#exportWeekBtn').addEventListener('click', () => {
   if (summary) exportCsv(summary.weekStart, summary.weekEnd);
 });
 $('#exportAllBtn').addEventListener('click', () => exportCsv());
+
+$('#prevMonth').addEventListener('click', () => {
+  selectedMonth = addMonths(selectedMonth, -1);
+  loadMonth();
+});
+$('#nextMonth').addEventListener('click', () => {
+  selectedMonth = addMonths(selectedMonth, 1);
+  loadMonth();
+});
+$('#thisMonthBtn').addEventListener('click', () => {
+  selectedMonth = todayStr().slice(0, 7);
+  loadMonth();
+});
+$('#exportMonthBtn').addEventListener('click', () => {
+  window.location.href = `/api/export-month.csv?month=${selectedMonth}`;
+});
+$('#exportMonthDetailBtn').addEventListener('click', () => {
+  window.location.href = `/api/export-month-detail.csv?month=${selectedMonth}`;
+});
+$('#exportMonthCombinedBtn').addEventListener('click', () => {
+  window.location.href = `/api/export-month-combined.csv?month=${selectedMonth}`;
+});
 
 $('#entryModalClose').addEventListener('click', closeEntryModal);
 $('#addEntryBtn').addEventListener('click', addEntry);

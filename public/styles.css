@@ -260,6 +260,26 @@ table.summary tfoot th,
 table.summary tfoot td { border-top: 2px solid var(--border); border-bottom: none; font-weight: 650; }
 table.summary .is-today { background: rgba(91, 156, 255, 0.08); }
 table.summary .zero { color: var(--border); }
+table.summary.month { width: auto; min-width: min(520px, 100%); }
+
+/* monthly daily-detail log */
+table.detail .detail-date,
+table.detail .detail-proj,
+table.detail .detail-note { text-align: left; }
+table.detail .detail-date { color: var(--muted); font-weight: 550; white-space: nowrap; }
+table.detail tbody .detail-proj { font-weight: 550; }
+table.detail .detail-note {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--muted);
+  font-size: 13px;
+  width: 45%;
+}
+/* A heavier rule starts each new day so the log reads as grouped blocks. */
+table.detail tbody tr.day-start td,
+table.detail tbody tr.day-start th { border-top: 2px solid var(--border); }
+table.detail tbody tr.day-start:first-child td,
+table.detail tbody tr.day-start:first-child th { border-top: none; }
 .arch-tag {
   font-size: 11px;
   color: var(--muted);

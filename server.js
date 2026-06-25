@@ -32,6 +32,18 @@ function isValidDate(s) {
   return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 }
 
+function isValidMonth(s) {
+  return typeof s === 'string' && /^\d{4}-\d{2}$/.test(s);
+}
+
+// [startOfMonth, startOfNextMonth) in epoch ms for a YYYY-MM string.
+function monthRange(monthStr) {
+  const [y, m] = monthStr.split('-').map(Number);
+  const start = new Date(y, m - 1, 1, 0, 0, 0, 0).getTime();
+  const end = new Date(y, m, 1, 0, 0, 0, 0).getTime();
+  return [start, end];
+}
+
 function addDays(dateStr, n) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return localDate(new Date(y, m - 1, d + n).getTime());
@@ -42,6 +54,12 @@ function mondayOf(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   const dow = (new Date(y, m - 1, d).getDay() + 6) % 7; // 0=Mon … 6=Sun
   return addDays(dateStr, -dow);
+}
+
+// Quarter-hour rounding, the unit used for billing. Mirrors the client helper.
+const QUARTER_MS = 15 * 60 * 1000;
+function roundQuarterMs(ms) {
+  return Math.round(ms / QUARTER_MS) * QUARTER_MS;
 }
 
 function msToHMS(ms) {
@@ -293,6 +311,92 @@ app.put('/api/projects/:id/note', (req, res) => {
   res.json({ ok: true });
 });
 
+// ---- monthly billing summary ----------------------------------------------
+
+// Per-project totals AND a per-project-per-day detail breakdown for a calendar
+// month. Time is billed as the sum of each day's time rounded independently to
+// the nearest quarter hour. (Rounding per day, then summing — NOT rounding the
+// monthly total — is the figure used for invoicing.) Each detail row carries the
+// day's note so it can stand alone as the breakdown attached to an invoice.
+function monthlyBilling(monthStr) {
+  const [startMs, endMs] = monthRange(monthStr);
+  const firstDate = localDate(startMs);
+  const lastDate = localDate(endMs - 1);
+
+  // `${pid}|${date}` -> { pid, date, ms, note }
+  const cells = new Map();
+  const cellFor = (pid, date) => {
+    const k = `${pid}|${date}`;
+    if (!cells.has(k)) cells.set(k, { pid, date, ms: 0, note: '' });
+    return cells.get(k);
+  };
+
+  for (const e of stmt.entriesInRange.all(startMs, endMs)) {
+    cellFor(e.projectId, localDate(e.startTime)).ms += e.endTime - e.startTime;
+  }
+  const active = stmt.activeEntry.get();
+  if (active && active.startTime >= startMs && active.startTime < endMs) {
+    cellFor(active.projectId, localDate(active.startTime)).ms += Date.now() - active.startTime;
+  }
+  for (const n of stmt.allNotes.all()) {
+    if (n.content && n.date >= firstDate && n.date <= lastDate) {
+      cellFor(n.project_id, n.date).note = n.content;
+    }
+  }
+
+  const names = new Map(stmt.allProjects.all().map((p) => [p.id, p.name]));
+  const activeIds = new Set(stmt.listProjects.all().map((p) => p.id));
+  const nameOf = (pid) => names.get(pid) || `#${pid}`;
+
+  // Per-project totals: sum of each billable day. Only projects with billable
+  // time in the month appear on an invoice summary.
+  const totals = new Map(); // pid -> { billedMs, daysWorked }
+  for (const c of cells.values()) {
+    const billed = roundQuarterMs(c.ms);
+    if (billed <= 0) continue; // a day under ~7.5 min rounds away — not billable
+    const t = totals.get(c.pid) || { billedMs: 0, daysWorked: 0 };
+    t.billedMs += billed;
+    t.daysWorked += 1;
+    totals.set(c.pid, t);
+  }
+
+  const projects = [...totals.entries()]
+    .map(([pid, t]) => ({
+      id: pid,
+      name: nameOf(pid),
+      archived: !activeIds.has(pid),
+      daysWorked: t.daysWorked,
+      billedMs: t.billedMs,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  // Daily detail: a row per project-day that has billable time or a note,
+  // chronological, with same-day rows grouped by project name.
+  const detail = [...cells.values()]
+    .map((c) => ({
+      date: c.date,
+      projectId: c.pid,
+      name: nameOf(c.pid),
+      billedMs: roundQuarterMs(c.ms),
+      note: c.note,
+    }))
+    .filter((d) => d.billedMs > 0 || d.note)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+
+  return {
+    projects,
+    grandBilledMs: projects.reduce((a, p) => a + p.billedMs, 0),
+    detail,
+  };
+}
+
+app.get('/api/summary/month', (req, res) => {
+  const month = isValidMonth(req.query.month)
+    ? req.query.month
+    : localDate(Date.now()).slice(0, 7);
+  res.json({ month, today: localDate(Date.now()), ...monthlyBilling(month) });
+});
+
 // ---- weekly summary -------------------------------------------------------
 
 // Per-project, per-day totals for the week containing ?week=YYYY-MM-DD.
@@ -362,8 +466,7 @@ app.get('/api/export.csv', (req, res) => {
   // When ?round=1, round each row's duration to the nearest quarter hour, matching
   // the "Round to ¼ hr" toggle in the UI (rounding is per project-per-day row).
   const round = req.query.round === '1' || req.query.round === 'true';
-  const QUARTER_MS = 15 * 60 * 1000;
-  const reportMs = (ms) => (round ? Math.round(ms / QUARTER_MS) * QUARTER_MS : ms);
+  const reportMs = (ms) => (round ? roundQuarterMs(ms) : ms);
 
   const names = new Map(stmt.allProjects.all().map((p) => [p.id, p.name]));
   const rows = new Map(); // `${date}|${pid}` -> { date, pid, ms, note }
@@ -387,23 +490,99 @@ app.get('/api/export.csv', (req, res) => {
       (names.get(a.pid) || '').localeCompare(names.get(b.pid) || '')
   );
 
-  const lines = ['Date,Project,Duration,Hours,Note'];
+  // The H:M:S "Duration" column is dropped when rounding is on: a quarter-hour
+  // value is fully conveyed by the decimal "Hours" column, and the seconds-precise
+  // duration would just contradict the rounding.
+  const lines = [round ? 'Date,Project,Hours,Note' : 'Date,Project,Duration,Hours,Note'];
   for (const r of sorted) {
     const ms = reportMs(r.ms);
-    lines.push(
-      [
-        r.date,
-        csvField(names.get(r.pid) || `#${r.pid}`),
-        msToHMS(ms),
-        (ms / 3600000).toFixed(2),
-        csvField(r.note),
-      ].join(',')
-    );
+    const fields = [
+      r.date,
+      csvField(names.get(r.pid) || `#${r.pid}`),
+      ...(round ? [] : [msToHMS(ms)]),
+      (ms / 3600000).toFixed(2),
+      csvField(r.note),
+    ];
+    lines.push(fields.join(','));
   }
 
   const fname = from && to ? `timetracker_${from}_to_${to}.csv` : 'timetracker_all.csv';
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+  res.send('﻿' + lines.join('\r\n')); // BOM so Excel reads UTF-8
+});
+
+// One row per project for ?month=YYYY-MM, with hours billed as the sum of each
+// day's rounded-to-¼-hour time. Built for pasting into an invoice.
+app.get('/api/export-month.csv', (req, res) => {
+  const month = isValidMonth(req.query.month)
+    ? req.query.month
+    : localDate(Date.now()).slice(0, 7);
+  const { projects, grandBilledMs } = monthlyBilling(month);
+
+  const lines = ['Month,Project,Days Worked,Hours'];
+  for (const p of projects) {
+    lines.push(
+      [month, csvField(p.name), p.daysWorked, (p.billedMs / 3600000).toFixed(2)].join(',')
+    );
+  }
+  lines.push(['', csvField('Total'), '', (grandBilledMs / 3600000).toFixed(2)].join(','));
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="timetracker_${month}.csv"`);
+  res.send('﻿' + lines.join('\r\n')); // BOM so Excel reads UTF-8
+});
+
+// One row per project per day for ?month=YYYY-MM, including the daily note — the
+// detailed activity breakdown that backs the monthly invoice. Hours are billed
+// rounded per day, matching the summary.
+app.get('/api/export-month-detail.csv', (req, res) => {
+  const month = isValidMonth(req.query.month)
+    ? req.query.month
+    : localDate(Date.now()).slice(0, 7);
+  const { detail } = monthlyBilling(month);
+
+  const lines = ['Date,Project,Hours,Note'];
+  for (const d of detail) {
+    lines.push(
+      [
+        d.date,
+        csvField(d.name),
+        (d.billedMs / 3600000).toFixed(2),
+        csvField(d.note),
+      ].join(',')
+    );
+  }
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="timetracker_${month}_detail.csv"`);
+  res.send('﻿' + lines.join('\r\n')); // BOM so Excel reads UTF-8
+});
+
+// Both the per-project summary and the daily detail in a single file, as two
+// labelled sections separated by a blank row. One download for the whole invoice.
+app.get('/api/export-month-combined.csv', (req, res) => {
+  const month = isValidMonth(req.query.month)
+    ? req.query.month
+    : localDate(Date.now()).slice(0, 7);
+  const { projects, grandBilledMs, detail } = monthlyBilling(month);
+  const hours = (ms) => (ms / 3600000).toFixed(2);
+
+  const lines = [`TimeTracker monthly report,${month}`, ''];
+
+  lines.push('Summary', 'Project,Days Worked,Hours');
+  for (const p of projects) {
+    lines.push([csvField(p.name), p.daysWorked, hours(p.billedMs)].join(','));
+  }
+  lines.push([csvField('Total'), '', hours(grandBilledMs)].join(','));
+
+  lines.push('', 'Daily detail', 'Date,Project,Hours,Note');
+  for (const d of detail) {
+    lines.push([d.date, csvField(d.name), hours(d.billedMs), csvField(d.note)].join(','));
+  }
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="timetracker_${month}_report.csv"`);
   res.send('﻿' + lines.join('\r\n')); // BOM so Excel reads UTF-8
 });
 
