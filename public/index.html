@@ -27,10 +27,10 @@
       </div>
     </div>
 
-    <label id="roundControl" class="round-control" title="Round all times to the nearest quarter hour" hidden>
+    <label id="roundControl" class="round-control" title="Round all times to the nearest tenth of an hour (6 min)" hidden>
       <input type="checkbox" id="roundToggle" />
       <span class="round-track"><span class="round-thumb"></span></span>
-      <span class="round-label">Round to ¼ hr</span>
+      <span class="round-label">Round to 0.1 hr</span>
     </label>
 
     <nav class="views">
@@ -74,8 +74,8 @@
         <button id="exportMonthBtn" class="ghost">⤓ Summary only</button>
         <button id="exportMonthDetailBtn" class="ghost">⤓ Detail only</button>
       </div>
-      <p class="hint">Hours are billed as each day's tracked time rounded to the nearest ¼ hour,
-        then summed per project.</p>
+      <p class="hint">Hours are billed as each day's tracked time rounded to the nearest tenth of
+        an hour (0.1 hr), then summed per project.</p>
       <div id="monthTable" class="summary-wrap"></div>
       <h3 class="section-label">Daily detail</h3>
       <div id="monthDetail" class="summary-wrap"></div>

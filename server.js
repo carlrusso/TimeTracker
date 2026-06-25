@@ -56,10 +56,11 @@ function mondayOf(dateStr) {
   return addDays(dateStr, -dow);
 }
 
-// Quarter-hour rounding, the unit used for billing. Mirrors the client helper.
-const QUARTER_MS = 15 * 60 * 1000;
-function roundQuarterMs(ms) {
-  return Math.round(ms / QUARTER_MS) * QUARTER_MS;
+// Tenth-of-an-hour (6-minute) rounding, the unit used for billing. Mirrors the
+// client helper.
+const TENTH_MS = 6 * 60 * 1000;
+function roundTenthMs(ms) {
+  return Math.round(ms / TENTH_MS) * TENTH_MS;
 }
 
 function msToHMS(ms) {
@@ -315,7 +316,7 @@ app.put('/api/projects/:id/note', (req, res) => {
 
 // Per-project totals AND a per-project-per-day detail breakdown for a calendar
 // month. Time is billed as the sum of each day's time rounded independently to
-// the nearest quarter hour. (Rounding per day, then summing — NOT rounding the
+// the nearest tenth of an hour. (Rounding per day, then summing — NOT rounding the
 // monthly total — is the figure used for invoicing.) Each detail row carries the
 // day's note so it can stand alone as the breakdown attached to an invoice.
 function monthlyBilling(monthStr) {
@@ -352,8 +353,8 @@ function monthlyBilling(monthStr) {
   // time in the month appear on an invoice summary.
   const totals = new Map(); // pid -> { billedMs, daysWorked }
   for (const c of cells.values()) {
-    const billed = roundQuarterMs(c.ms);
-    if (billed <= 0) continue; // a day under ~7.5 min rounds away — not billable
+    const billed = roundTenthMs(c.ms);
+    if (billed <= 0) continue; // a day under ~3 min rounds away — not billable
     const t = totals.get(c.pid) || { billedMs: 0, daysWorked: 0 };
     t.billedMs += billed;
     t.daysWorked += 1;
@@ -377,7 +378,7 @@ function monthlyBilling(monthStr) {
       date: c.date,
       projectId: c.pid,
       name: nameOf(c.pid),
-      billedMs: roundQuarterMs(c.ms),
+      billedMs: roundTenthMs(c.ms),
       note: c.note,
     }))
     .filter((d) => d.billedMs > 0 || d.note)
@@ -463,10 +464,10 @@ app.get('/api/export.csv', (req, res) => {
   const to = isValidDate(req.query.to) ? req.query.to : null;
   const inRange = (d) => (!from || d >= from) && (!to || d <= to);
 
-  // When ?round=1, round each row's duration to the nearest quarter hour, matching
-  // the "Round to ¼ hr" toggle in the UI (rounding is per project-per-day row).
+  // When ?round=1, round each row's duration to the nearest tenth of an hour,
+  // matching the "Round to 0.1 hr" toggle in the UI (rounding is per project-day).
   const round = req.query.round === '1' || req.query.round === 'true';
-  const reportMs = (ms) => (round ? roundQuarterMs(ms) : ms);
+  const reportMs = (ms) => (round ? roundTenthMs(ms) : ms);
 
   const names = new Map(stmt.allProjects.all().map((p) => [p.id, p.name]));
   const rows = new Map(); // `${date}|${pid}` -> { date, pid, ms, note }
@@ -490,7 +491,7 @@ app.get('/api/export.csv', (req, res) => {
       (names.get(a.pid) || '').localeCompare(names.get(b.pid) || '')
   );
 
-  // The H:M:S "Duration" column is dropped when rounding is on: a quarter-hour
+  // The H:M:S "Duration" column is dropped when rounding is on: a tenth-of-an-hour
   // value is fully conveyed by the decimal "Hours" column, and the seconds-precise
   // duration would just contradict the rounding.
   const lines = [round ? 'Date,Project,Hours,Note' : 'Date,Project,Duration,Hours,Note'];
@@ -513,7 +514,7 @@ app.get('/api/export.csv', (req, res) => {
 });
 
 // One row per project for ?month=YYYY-MM, with hours billed as the sum of each
-// day's rounded-to-¼-hour time. Built for pasting into an invoice.
+// day's rounded-to-tenth-of-an-hour time. Built for pasting into an invoice.
 app.get('/api/export-month.csv', (req, res) => {
   const month = isValidMonth(req.query.month)
     ? req.query.month

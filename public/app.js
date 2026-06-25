@@ -25,20 +25,20 @@ function addDays(dateStr, n) {
   return `${nd.getFullYear()}-${mm}-${dd}`;
 }
 
-// ---- quarter-hour rounding ------------------------------------------------
-// When the "Round to ¼ hr" toggle is on, every displayed/exported duration is
-// rounded independently to the nearest 15 minutes (4:12 → 4:15, 4:07 → 4:00).
+// ---- tenth-of-an-hour rounding --------------------------------------------
+// When the "Round to 0.1 hr" toggle is on, every displayed/exported duration is
+// rounded independently to the nearest 6 minutes (1:06 → 1:06 = 1.1, 1:02 → 1:00).
 
-const QUARTER_MS = 15 * 60 * 1000;
+const TENTH_MS = 6 * 60 * 1000;
 let roundingEnabled = localStorage.getItem('roundingEnabled') === '1';
 
-function roundQuarter(ms) {
-  return Math.round(ms / QUARTER_MS) * QUARTER_MS;
+function roundTenth(ms) {
+  return Math.round(ms / TENTH_MS) * TENTH_MS;
 }
 
 // Apply rounding only when the toggle is on; otherwise pass the raw value through.
 function displayMs(ms) {
-  return roundingEnabled ? roundQuarter(ms) : ms;
+  return roundingEnabled ? roundTenth(ms) : ms;
 }
 
 function formatDuration(ms) {
