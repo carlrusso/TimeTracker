@@ -13,14 +13,46 @@ npm start
 
 Then open the printed URL (default **http://localhost:4321**).
 
+## Tests
+
+The billing math (time rounding and the monthly per-project totals) is covered by
+unit tests, using Node's built-in test runner — no extra dependencies.
+
+```bash
+npm test                      # run all tests once
+node --test --watch           # re-run on file changes
+node --test billing.test.js   # run a single file
+```
+
+Tests live in `*.test.js` files (currently [`billing.test.js`](billing.test.js),
+which exercises [`billing.js`](billing.js)). `npm test` exits non-zero if anything
+fails.
+
+### Pre-push hook
+
+A git hook in [`.githooks/pre-push`](.githooks/pre-push) runs `npm test` before
+every push and aborts the push if a test fails, so broken billing math can't reach
+the remote. It's enabled by pointing git at the tracked hooks directory — a
+**one-time** step per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Bypass it in a pinch with `git push --no-verify`.
+
 ## Features
 
-- **Projects** — add as many named projects as you like.
+- **Projects** — add as many named projects as you like, with optional colors.
 - **Timer** — one click to start/stop. Only one timer runs at a time; starting a
   new one stops the current. The running time updates live.
 - **Daily notes** — each project has a note per day; it autosaves as you type.
 - **Review past days** — use the date picker (or ‹ / › arrows) to see totals and
   notes for any day.
+- **Weekly & monthly summaries** — per-project totals, plus a monthly billing view
+  whose hours are each day's time rounded to the nearest tenth of an hour.
+- **CSV exports** — daily detail, and monthly summary / detail / combined reports
+  for invoicing.
 
 ## Notes
 
