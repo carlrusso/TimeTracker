@@ -36,11 +36,6 @@ function roundTenth(ms) {
   return Math.round(ms / TENTH_MS) * TENTH_MS;
 }
 
-// Apply rounding only when the toggle is on; otherwise pass the raw value through.
-function displayMs(ms) {
-  return roundingEnabled ? roundTenth(ms) : ms;
-}
-
 function formatDuration(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(total / 3600);
@@ -54,6 +49,24 @@ function formatHM(ms) {
   if (ms <= 0) return '';
   const total = Math.floor(ms / 60000);
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+// Decimal hours to one place (e.g. "1.3"); '' for zero so callers can show a
+// placeholder. Used when the "Round to 0.1 hr" toggle is on.
+function formatHours(ms) {
+  if (ms <= 0) return '';
+  return (ms / 3600000).toFixed(1);
+}
+
+// Time text honoring the rounding toggle: decimal hours (rounded to a tenth) when
+// the toggle is on, otherwise the raw clock format. trackTime is the big tracker
+// timer (H:MM:SS when off); summaryCell is a compact table cell (H:MM when off,
+// '' for zero so the table can render a dash).
+function trackTime(ms) {
+  return roundingEnabled ? formatHours(roundTenth(ms)) || '0.0' : formatDuration(ms);
+}
+function summaryCell(ms) {
+  return roundingEnabled ? formatHours(roundTenth(ms)) : formatHM(ms);
 }
 
 // Compact form for archive summaries, e.g. "2h 14m".
@@ -151,16 +164,16 @@ function tick() {
   if (currentView !== 'tracker' || !state.activeEntry) return;
   for (const p of state.projects) {
     const el = document.querySelector(`.project[data-id="${p.id}"] .project-time`);
-    if (el) el.textContent = formatDuration(displayMs(projectLiveMs(p)));
+    if (el) el.textContent = trackTime(projectLiveMs(p));
   }
-  $('#dayTotal').textContent = formatDuration(displayMs(dayTotalMs()));
+  $('#dayTotal').textContent = trackTime(dayTotalMs());
 }
 
 function render() {
   const wrap = $('#projects');
   wrap.innerHTML = '';
   $('#empty').hidden = state.projects.length > 0;
-  $('#dayTotal').textContent = formatDuration(displayMs(dayTotalMs()));
+  $('#dayTotal').textContent = trackTime(dayTotalMs());
 
   for (const p of state.projects) {
     const isActive = state.activeEntry && state.activeEntry.projectId === p.id;
@@ -174,7 +187,7 @@ function render() {
     card.innerHTML = `
       <div class="project-top">
         <h2 class="project-name"></h2>
-        <span class="project-time">${formatDuration(displayMs(projectLiveMs(p)))}</span>
+        <span class="project-time">${trackTime(projectLiveMs(p))}</span>
       </div>
       <div class="project-actions">
         ${
@@ -334,6 +347,9 @@ function renderSummary(data) {
     return;
   }
 
+  // Zero-total placeholder matches the active format (decimal hours vs H:MM).
+  const zero = roundingEnabled ? '0.0' : '0:00';
+
   const head = data.days
     .map((d, i) => {
       const day = Number(d.split('-')[2]);
@@ -347,18 +363,18 @@ function renderSummary(data) {
       const cells = p.daily
         .map((ms, i) => {
           const isToday = data.days[i] === data.today;
-          return `<td class="${isToday ? 'is-today' : ''}">${formatHM(displayMs(ms)) || '<span class="zero">–</span>'}</td>`;
+          return `<td class="${isToday ? 'is-today' : ''}">${summaryCell(ms) || '<span class="zero">–</span>'}</td>`;
         })
         .join('');
       const tag = p.archived ? ' <span class="arch-tag">archived</span>' : '';
-      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${formatHM(displayMs(p.total)) || '0:00'}</td></tr>`;
+      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${summaryCell(p.total) || zero}</td></tr>`;
     })
     .join('');
 
   const footCells = data.dailyTotals
     .map((ms, i) => {
       const isToday = data.days[i] === data.today;
-      return `<td class="${isToday ? 'is-today' : ''}">${formatHM(displayMs(ms)) || '<span class="zero">–</span>'}</td>`;
+      return `<td class="${isToday ? 'is-today' : ''}">${summaryCell(ms) || '<span class="zero">–</span>'}</td>`;
     })
     .join('');
 
@@ -366,7 +382,7 @@ function renderSummary(data) {
     <table class="summary">
       <thead><tr><th class="row-name">Project</th>${head}<th class="row-total">Total</th></tr></thead>
       <tbody>${body}</tbody>
-      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${formatHM(displayMs(data.grandTotal)) || '0:00'}</td></tr></tfoot>
+      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${summaryCell(data.grandTotal) || zero}</td></tr></tfoot>
     </table>`;
 
   // Fill project names safely (avoid HTML injection from names).
