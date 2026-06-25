@@ -25,6 +25,22 @@ function addDays(dateStr, n) {
   return `${nd.getFullYear()}-${mm}-${dd}`;
 }
 
+// ---- quarter-hour rounding ------------------------------------------------
+// When the "Round to ¼ hr" toggle is on, every displayed/exported duration is
+// rounded independently to the nearest 15 minutes (4:12 → 4:15, 4:07 → 4:00).
+
+const QUARTER_MS = 15 * 60 * 1000;
+let roundingEnabled = localStorage.getItem('roundingEnabled') === '1';
+
+function roundQuarter(ms) {
+  return Math.round(ms / QUARTER_MS) * QUARTER_MS;
+}
+
+// Apply rounding only when the toggle is on; otherwise pass the raw value through.
+function displayMs(ms) {
+  return roundingEnabled ? roundQuarter(ms) : ms;
+}
+
 function formatDuration(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(total / 3600);
@@ -93,6 +109,7 @@ function showView(name) {
   $('#summaryView').hidden = name !== 'summary';
   $('#manageView').hidden = name !== 'manage';
   $('#dayControls').hidden = name !== 'tracker';
+  $('#roundControl').hidden = name === 'manage'; // rounding applies to Track & Summary
   $('#navTracker').classList.toggle('active', name === 'tracker');
   $('#navSummary').classList.toggle('active', name === 'summary');
   $('#navManage').classList.toggle('active', name === 'manage');
@@ -129,16 +146,16 @@ function tick() {
   if (currentView !== 'tracker' || !state.activeEntry) return;
   for (const p of state.projects) {
     const el = document.querySelector(`.project[data-id="${p.id}"] .project-time`);
-    if (el) el.textContent = formatDuration(projectLiveMs(p));
+    if (el) el.textContent = formatDuration(displayMs(projectLiveMs(p)));
   }
-  $('#dayTotal').textContent = formatDuration(dayTotalMs());
+  $('#dayTotal').textContent = formatDuration(displayMs(dayTotalMs()));
 }
 
 function render() {
   const wrap = $('#projects');
   wrap.innerHTML = '';
   $('#empty').hidden = state.projects.length > 0;
-  $('#dayTotal').textContent = formatDuration(dayTotalMs());
+  $('#dayTotal').textContent = formatDuration(displayMs(dayTotalMs()));
 
   for (const p of state.projects) {
     const isActive = state.activeEntry && state.activeEntry.projectId === p.id;
@@ -152,7 +169,7 @@ function render() {
     card.innerHTML = `
       <div class="project-top">
         <h2 class="project-name"></h2>
-        <span class="project-time">${formatDuration(projectLiveMs(p))}</span>
+        <span class="project-time">${formatDuration(displayMs(projectLiveMs(p)))}</span>
       </div>
       <div class="project-actions">
         ${
@@ -325,18 +342,18 @@ function renderSummary(data) {
       const cells = p.daily
         .map((ms, i) => {
           const isToday = data.days[i] === data.today;
-          return `<td class="${isToday ? 'is-today' : ''}">${formatHM(ms) || '<span class="zero">–</span>'}</td>`;
+          return `<td class="${isToday ? 'is-today' : ''}">${formatHM(displayMs(ms)) || '<span class="zero">–</span>'}</td>`;
         })
         .join('');
       const tag = p.archived ? ' <span class="arch-tag">archived</span>' : '';
-      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${formatHM(p.total) || '0:00'}</td></tr>`;
+      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${formatHM(displayMs(p.total)) || '0:00'}</td></tr>`;
     })
     .join('');
 
   const footCells = data.dailyTotals
     .map((ms, i) => {
       const isToday = data.days[i] === data.today;
-      return `<td class="${isToday ? 'is-today' : ''}">${formatHM(ms) || '<span class="zero">–</span>'}</td>`;
+      return `<td class="${isToday ? 'is-today' : ''}">${formatHM(displayMs(ms)) || '<span class="zero">–</span>'}</td>`;
     })
     .join('');
 
@@ -344,7 +361,7 @@ function renderSummary(data) {
     <table class="summary">
       <thead><tr><th class="row-name">Project</th>${head}<th class="row-total">Total</th></tr></thead>
       <tbody>${body}</tbody>
-      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${formatHM(data.grandTotal) || '0:00'}</td></tr></tfoot>
+      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${formatHM(displayMs(data.grandTotal)) || '0:00'}</td></tr></tfoot>
     </table>`;
 
   // Fill project names safely (avoid HTML injection from names).
@@ -354,8 +371,14 @@ function renderSummary(data) {
 }
 
 function exportCsv(from, to) {
-  const qs = from && to ? `?from=${from}&to=${to}` : '';
-  window.location.href = `/api/export.csv${qs}`;
+  const params = new URLSearchParams();
+  if (from && to) {
+    params.set('from', from);
+    params.set('to', to);
+  }
+  if (roundingEnabled) params.set('round', '1');
+  const qs = params.toString();
+  window.location.href = `/api/export.csv${qs ? `?${qs}` : ''}`;
 }
 
 // ---- time-entry editor (modal) -------------------------------------------
@@ -494,6 +517,15 @@ $('#addForm').addEventListener('submit', (e) => {
   if (!name) return;
   input.value = '';
   addProject(name);
+});
+
+$('#roundToggle').checked = roundingEnabled;
+$('#roundToggle').addEventListener('change', (e) => {
+  roundingEnabled = e.target.checked;
+  localStorage.setItem('roundingEnabled', roundingEnabled ? '1' : '0');
+  // Re-render whichever view is showing so the numbers update immediately.
+  if (currentView === 'tracker') render();
+  else if (currentView === 'summary' && summary) renderSummary(summary);
 });
 
 $('#navTracker').addEventListener('click', () => showView('tracker'));

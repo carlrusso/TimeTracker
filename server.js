@@ -359,6 +359,12 @@ app.get('/api/export.csv', (req, res) => {
   const to = isValidDate(req.query.to) ? req.query.to : null;
   const inRange = (d) => (!from || d >= from) && (!to || d <= to);
 
+  // When ?round=1, round each row's duration to the nearest quarter hour, matching
+  // the "Round to ¼ hr" toggle in the UI (rounding is per project-per-day row).
+  const round = req.query.round === '1' || req.query.round === 'true';
+  const QUARTER_MS = 15 * 60 * 1000;
+  const reportMs = (ms) => (round ? Math.round(ms / QUARTER_MS) * QUARTER_MS : ms);
+
   const names = new Map(stmt.allProjects.all().map((p) => [p.id, p.name]));
   const rows = new Map(); // `${date}|${pid}` -> { date, pid, ms, note }
   const keyFor = (date, pid) => {
@@ -383,12 +389,13 @@ app.get('/api/export.csv', (req, res) => {
 
   const lines = ['Date,Project,Duration,Hours,Note'];
   for (const r of sorted) {
+    const ms = reportMs(r.ms);
     lines.push(
       [
         r.date,
         csvField(names.get(r.pid) || `#${r.pid}`),
-        msToHMS(r.ms),
-        (r.ms / 3600000).toFixed(2),
+        msToHMS(ms),
+        (ms / 3600000).toFixed(2),
         csvField(r.note),
       ].join(',')
     );
