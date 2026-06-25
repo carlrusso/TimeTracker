@@ -1,4 +1,4 @@
-// Pure billing math: time-bucketing, quarter/tenth rounding, and the monthly
+// Pure billing math: time-bucketing, quarter-hour rounding, and the monthly
 // aggregation. This module has no database or server dependencies on purpose —
 // these are the numbers that get invoiced, so they are unit-tested in isolation
 // (see billing.test.js). server.js fetches rows from SQLite and hands them to
@@ -24,18 +24,18 @@ export function monthRange(monthStr) {
 
 // ---- rounding -------------------------------------------------------------
 
-// Tenth-of-an-hour (6-minute) rounding — the unit used for billing. Mirrors the
-// client helper in app.js. A day under ~3 minutes rounds away to zero.
-export const TENTH_MS = 6 * 60 * 1000;
-export function roundTenthMs(ms) {
-  return Math.round(ms / TENTH_MS) * TENTH_MS;
+// Quarter-hour (15-minute) rounding — the unit used for billing. Mirrors the
+// client helper in app.js. A day under ~7.5 minutes rounds away to zero.
+export const QUARTER_MS = 15 * 60 * 1000;
+export function roundQuarterMs(ms) {
+  return Math.round(ms / QUARTER_MS) * QUARTER_MS;
 }
 
 // ---- monthly aggregation --------------------------------------------------
 
 // Aggregate a month's raw time entries + notes into per-project billed totals
 // and a per-project-per-day detail breakdown. Time is billed as the sum of each
-// day's time rounded INDEPENDENTLY to the nearest tenth of an hour — rounding
+// day's time rounded INDEPENDENTLY to the nearest quarter hour — rounding
 // per day, then summing, NOT rounding the monthly total. Each detail row carries
 // the day's note so it can stand alone as the breakdown attached to an invoice.
 //
@@ -85,8 +85,8 @@ export function summarizeMonth({
   // time in the month appear on an invoice summary.
   const totals = new Map(); // pid -> { billedMs, daysWorked }
   for (const c of cells.values()) {
-    const billed = roundTenthMs(c.ms);
-    if (billed <= 0) continue; // a day under ~3 min rounds away — not billable
+    const billed = roundQuarterMs(c.ms);
+    if (billed <= 0) continue; // a day under ~7.5 min rounds away — not billable
     const t = totals.get(c.pid) || { billedMs: 0, daysWorked: 0 };
     t.billedMs += billed;
     t.daysWorked += 1;
@@ -110,7 +110,7 @@ export function summarizeMonth({
       date: c.date,
       projectId: c.pid,
       name: nameOf(c.pid),
-      billedMs: roundTenthMs(c.ms),
+      billedMs: roundQuarterMs(c.ms),
       note: c.note,
     }))
     .filter((d) => d.billedMs > 0 || d.note)

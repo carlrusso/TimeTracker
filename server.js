@@ -2,7 +2,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { db, DB_PATH } from './db.js';
-import { localDate, monthRange, roundTenthMs, summarizeMonth } from './billing.js';
+import { localDate, monthRange, roundQuarterMs, summarizeMonth } from './billing.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4321;
@@ -383,10 +383,10 @@ app.get('/api/export.csv', (req, res) => {
   const to = isValidDate(req.query.to) ? req.query.to : null;
   const inRange = (d) => (!from || d >= from) && (!to || d <= to);
 
-  // When ?round=1, round each row's duration to the nearest tenth of an hour,
-  // matching the "Round to 0.1 hr" toggle in the UI (rounding is per project-day).
+  // When ?round=1, round each row's duration to the nearest quarter hour,
+  // matching the "Round to ¼ hr" toggle in the UI (rounding is per project-day).
   const round = req.query.round === '1' || req.query.round === 'true';
-  const reportMs = (ms) => (round ? roundTenthMs(ms) : ms);
+  const reportMs = (ms) => (round ? roundQuarterMs(ms) : ms);
 
   const names = new Map(stmt.allProjects.all().map((p) => [p.id, p.name]));
   const rows = new Map(); // `${date}|${pid}` -> { date, pid, ms, note }
@@ -410,7 +410,7 @@ app.get('/api/export.csv', (req, res) => {
       (names.get(a.pid) || '').localeCompare(names.get(b.pid) || '')
   );
 
-  // The H:M:S "Duration" column is dropped when rounding is on: a tenth-of-an-hour
+  // The H:M:S "Duration" column is dropped when rounding is on: a quarter-hour
   // value is fully conveyed by the decimal "Hours" column, and the seconds-precise
   // duration would just contradict the rounding.
   const lines = [round ? 'Date,Project,Hours,Note' : 'Date,Project,Duration,Hours,Note'];
@@ -433,7 +433,7 @@ app.get('/api/export.csv', (req, res) => {
 });
 
 // One row per project for ?month=YYYY-MM, with hours billed as the sum of each
-// day's rounded-to-tenth-of-an-hour time. Built for pasting into an invoice.
+// day's rounded-to-quarter-hour time. Built for pasting into an invoice.
 app.get('/api/export-month.csv', (req, res) => {
   const month = isValidMonth(req.query.month)
     ? req.query.month

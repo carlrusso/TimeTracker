@@ -50,7 +50,7 @@ Bypass it in a pinch with `git push --no-verify`.
 - **Review past days** — use the date picker (or ‹ / › arrows) to see totals and
   notes for any day.
 - **Weekly & monthly summaries** — per-project totals, plus a monthly billing view
-  whose hours are each day's time rounded to the nearest tenth of an hour.
+  whose hours are each day's time rounded to the nearest quarter hour.
 - **CSV exports** — daily detail, and monthly summary / detail / combined reports
   for invoicing.
 

@@ -107,6 +107,17 @@ body {
   color-scheme: dark;
 }
 .today-btn { font-size: 13px; }
+/* When not on the current day, the Today button becomes a prominent, solid call
+   to action with a glow ring — a clear signal you've navigated away and how to
+   get back. */
+.today-btn.away {
+  background: var(--accent-strong);
+  color: white;
+  border-color: var(--accent-strong);
+  font-weight: 650;
+  box-shadow: 0 0 0 3px rgba(91, 156, 255, 0.3);
+}
+.today-btn.away:hover { background: var(--accent); border-color: var(--accent); color: white; }
 
 .day-total { text-align: right; display: flex; flex-direction: column; }
 .day-total .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }

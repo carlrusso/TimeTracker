@@ -25,15 +25,15 @@ function addDays(dateStr, n) {
   return `${nd.getFullYear()}-${mm}-${dd}`;
 }
 
-// ---- tenth-of-an-hour rounding --------------------------------------------
-// When the "Round to 0.1 hr" toggle is on, every displayed/exported duration is
-// rounded independently to the nearest 6 minutes (1:06 → 1:06 = 1.1, 1:02 → 1:00).
+// ---- quarter-hour rounding ------------------------------------------------
+// When the "Round to ¼ hr" toggle is on, every displayed/exported duration is
+// rounded independently to the nearest 15 minutes (1:08 → 1:15 = 1.25, 1:06 → 1:00).
 
-const TENTH_MS = 6 * 60 * 1000;
+const QUARTER_MS = 15 * 60 * 1000;
 let roundingEnabled = localStorage.getItem('roundingEnabled') === '1';
 
-function roundTenth(ms) {
-  return Math.round(ms / TENTH_MS) * TENTH_MS;
+function roundQuarter(ms) {
+  return Math.round(ms / QUARTER_MS) * QUARTER_MS;
 }
 
 function formatDuration(ms) {
@@ -51,22 +51,23 @@ function formatHM(ms) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-// Decimal hours to one place (e.g. "1.3"); '' for zero so callers can show a
-// placeholder. Used when the "Round to 0.1 hr" toggle is on.
+// Decimal hours to two places (e.g. "1.25"); '' for zero so callers can show a
+// placeholder. Two places so quarter-hour steps (0.25, 0.75) display exactly.
+// Used when the "Round to ¼ hr" toggle is on.
 function formatHours(ms) {
   if (ms <= 0) return '';
-  return (ms / 3600000).toFixed(1);
+  return (ms / 3600000).toFixed(2);
 }
 
-// Time text honoring the rounding toggle: decimal hours (rounded to a tenth) when
-// the toggle is on, otherwise the raw clock format. trackTime is the big tracker
-// timer (H:MM:SS when off); summaryCell is a compact table cell (H:MM when off,
-// '' for zero so the table can render a dash).
+// Time text honoring the rounding toggle: decimal hours (rounded to a quarter)
+// when the toggle is on, otherwise the raw clock format. trackTime is the big
+// tracker timer (H:MM:SS when off); summaryCell is a compact table cell (H:MM
+// when off, '' for zero so the table can render a dash).
 function trackTime(ms) {
-  return roundingEnabled ? formatHours(roundTenth(ms)) || '0.0' : formatDuration(ms);
+  return roundingEnabled ? formatHours(roundQuarter(ms)) || '0.00' : formatDuration(ms);
 }
 function summaryCell(ms) {
-  return roundingEnabled ? formatHours(roundTenth(ms)) : formatHM(ms);
+  return roundingEnabled ? formatHours(roundQuarter(ms)) : formatHM(ms);
 }
 
 // Compact form for archive summaries, e.g. "2h 14m".
@@ -143,6 +144,10 @@ async function load() {
   await flushNotes();
   state = await api('GET', `/api/state?date=${selectedDate}`);
   $('#dateInput').value = state.date;
+  // When viewing a past/future day, make "Today" stand out as the way back.
+  const todayBtn = $('#todayBtn');
+  todayBtn.classList.toggle('away', !state.today);
+  todayBtn.title = state.today ? '' : 'Jump back to today';
   render();
 }
 
@@ -348,7 +353,7 @@ function renderSummary(data) {
   }
 
   // Zero-total placeholder matches the active format (decimal hours vs H:MM).
-  const zero = roundingEnabled ? '0.0' : '0:00';
+  const zero = roundingEnabled ? '0.00' : '0:00';
 
   const head = data.days
     .map((d, i) => {
