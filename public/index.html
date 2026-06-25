@@ -27,9 +27,16 @@
       </div>
     </div>
 
+    <label id="roundControl" class="round-control" title="Round all times to the nearest quarter hour (15 min)" hidden>
+      <input type="checkbox" id="roundToggle" />
+      <span class="round-track"><span class="round-thumb"></span></span>
+      <span class="round-label">Round to ¼ hr</span>
+    </label>
+
     <nav class="views">
       <button id="navTracker" class="ghost">⏱ Track</button>
       <button id="navSummary" class="ghost">📊 Summary</button>
+      <button id="navMonth" class="ghost">📅 Month</button>
       <button id="navManage" class="ghost">⚙ Manage</button>
     </nav>
   </header>
@@ -53,6 +60,25 @@
         <button id="exportAllBtn" class="ghost">Export all</button>
       </div>
       <div id="summaryTable" class="summary-wrap"></div>
+    </section>
+
+    <!-- Monthly billing summary -->
+    <section id="monthView" hidden>
+      <div class="view-head">
+        <button id="prevMonth" class="ghost" title="Previous month">‹</button>
+        <h2 id="monthLabel">Month</h2>
+        <button id="nextMonth" class="ghost" title="Next month">›</button>
+        <button id="thisMonthBtn" class="ghost">This month</button>
+        <span class="spacer"></span>
+        <button id="exportMonthCombinedBtn">⤓ Export both</button>
+        <button id="exportMonthBtn" class="ghost">⤓ Summary only</button>
+        <button id="exportMonthDetailBtn" class="ghost">⤓ Detail only</button>
+      </div>
+      <p class="hint">Hours are billed as each day's tracked time rounded to the nearest quarter
+        hour (¼ hr), then summed per project.</p>
+      <div id="monthTable" class="summary-wrap"></div>
+      <h3 class="section-label">Daily detail</h3>
+      <div id="monthDetail" class="summary-wrap"></div>
     </section>
 
     <!-- Manage projects -->

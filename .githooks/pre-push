@@ -1,0 +1,15 @@
+#!/bin/sh
+# Run the unit tests before every push; abort the push if any fail so that
+# broken billing math never reaches the remote.
+#
+# Active when git is pointed at this directory:
+#   git config core.hooksPath .githooks
+# Bypass in a pinch with:
+#   git push --no-verify
+
+echo "pre-push: running npm test…"
+if ! npm test; then
+  echo "pre-push: tests FAILED — push aborted (use 'git push --no-verify' to override)." >&2
+  exit 1
+fi
+echo "pre-push: tests passed — continuing push."

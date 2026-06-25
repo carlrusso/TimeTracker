@@ -43,6 +43,52 @@ body {
 .day-controls { display: flex; align-items: center; gap: 20px; margin-left: 10px; }
 .day-controls[hidden] { display: none; }
 
+/* ---- rounding toggle ---- */
+.round-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13px;
+  color: var(--muted);
+}
+.round-control[hidden] { display: none; }
+.round-control input { position: absolute; opacity: 0; pointer-events: none; }
+.round-track {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.round-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.round-control input:checked + .round-track {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+.round-control input:checked + .round-track .round-thumb {
+  transform: translateX(16px);
+  background: white;
+}
+.round-control input:focus-visible + .round-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.round-control input:checked ~ .round-label { color: var(--text); }
+
+/* When the rounding toggle is showing, the nav no longer needs the auto margin. */
+.round-control:not([hidden]) ~ .views { margin-left: 0; }
+
 .views { display: flex; gap: 8px; margin-left: auto; }
 .views .ghost.active {
   background: var(--surface-2);
@@ -61,6 +107,17 @@ body {
   color-scheme: dark;
 }
 .today-btn { font-size: 13px; }
+/* When not on the current day, the Today button becomes a prominent, solid call
+   to action with a glow ring — a clear signal you've navigated away and how to
+   get back. */
+.today-btn.away {
+  background: var(--accent-strong);
+  color: white;
+  border-color: var(--accent-strong);
+  font-weight: 650;
+  box-shadow: 0 0 0 3px rgba(91, 156, 255, 0.3);
+}
+.today-btn.away:hover { background: var(--accent); border-color: var(--accent); color: white; }
 
 .day-total { text-align: right; display: flex; flex-direction: column; }
 .day-total .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
@@ -214,6 +271,26 @@ table.summary tfoot th,
 table.summary tfoot td { border-top: 2px solid var(--border); border-bottom: none; font-weight: 650; }
 table.summary .is-today { background: rgba(91, 156, 255, 0.08); }
 table.summary .zero { color: var(--border); }
+table.summary.month { width: auto; min-width: min(520px, 100%); }
+
+/* monthly daily-detail log */
+table.detail .detail-date,
+table.detail .detail-proj,
+table.detail .detail-note { text-align: left; }
+table.detail .detail-date { color: var(--muted); font-weight: 550; white-space: nowrap; }
+table.detail tbody .detail-proj { font-weight: 550; }
+table.detail .detail-note {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--muted);
+  font-size: 13px;
+  width: 45%;
+}
+/* A heavier rule starts each new day so the log reads as grouped blocks. */
+table.detail tbody tr.day-start td,
+table.detail tbody tr.day-start th { border-top: 2px solid var(--border); }
+table.detail tbody tr.day-start:first-child td,
+table.detail tbody tr.day-start:first-child th { border-top: none; }
 .arch-tag {
   font-size: 11px;
   color: var(--muted);
