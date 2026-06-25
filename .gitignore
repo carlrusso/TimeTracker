@@ -5,3 +5,6 @@ data.db-wal
 data.dev.db
 data.dev.db-shm
 data.dev.db-wal
+Exports/
+.DS_Store
+.sync.ffs_db
