@@ -148,6 +148,7 @@ async function load() {
   const todayBtn = $('#todayBtn');
   todayBtn.classList.toggle('away', !state.today);
   todayBtn.title = state.today ? '' : 'Jump back to today';
+  updateRunningUi();
   render();
 }
 
@@ -172,6 +173,29 @@ function tick() {
     if (el) el.textContent = trackTime(projectLiveMs(p));
   }
   $('#dayTotal').textContent = trackTime(dayTotalMs());
+}
+
+// Favicon: blue clock when idle, green when a timer is running.
+function faviconDataUri(fill, stroke, hand) {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+    `<circle cx="16" cy="16" r="13" fill="${fill}" stroke="${stroke}" stroke-width="2"/>` +
+    `<circle cx="16" cy="16" r="1.7" fill="${hand}"/>` +
+    `<line x1="16" y1="16" x2="16" y2="8.5" stroke="${hand}" stroke-width="2.4" stroke-linecap="round"/>` +
+    `<line x1="16" y1="16" x2="21" y2="18" stroke="${hand}" stroke-width="2.4" stroke-linecap="round"/>` +
+    '</svg>';
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+const FAVICON_IDLE = faviconDataUri('#5b9cff', '#3a82ff', '#0b1f3d');
+const FAVICON_RUNNING = faviconDataUri('#22c55e', '#16a34a', '#0b3d1f');
+
+// Reflect the running timer across the whole window: green frame, green day
+// total, and a green favicon (blue when idle).
+function updateRunningUi() {
+  const running = !!(state && state.activeEntry);
+  document.body.classList.toggle('timer-running', running);
+  const link = document.querySelector('link[rel="icon"]');
+  if (link) link.setAttribute('href', running ? FAVICON_RUNNING : FAVICON_IDLE);
 }
 
 function render() {

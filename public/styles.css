@@ -122,6 +122,19 @@ body {
 .day-total { text-align: right; display: flex; flex-direction: column; }
 .day-total .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .day-total .value { font-size: 20px; font-variant-numeric: tabular-nums; font-weight: 650; }
+/* When a timer is running, echo the active card's green on the day total. */
+body.timer-running .day-total .value { color: var(--green); }
+
+/* Green frame around the whole window while a timer is running. */
+body.timer-running::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  border: 3px solid var(--green);
+  border-radius: 3px;
+  pointer-events: none;
+  z-index: 100;
+}
 
 /* ---- buttons ---- */
 button {
