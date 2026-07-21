@@ -270,9 +270,11 @@ async function loadManage() {
     row.innerHTML = `
       <span class="manage-name"></span>
       <div class="swatches" role="group" aria-label="Project color"></div>
+      <button class="rename-btn ghost">Rename</button>
       <button class="archive-btn ghost">Archive</button>`;
     row.querySelector('.manage-name').textContent = p.name;
     renderSwatches(row.querySelector('.swatches'), p);
+    row.querySelector('.rename-btn').addEventListener('click', () => renameProject(p));
     row.querySelector('.archive-btn').addEventListener('click', () => archiveProject(p));
     activeWrap.appendChild(row);
   }
@@ -302,6 +304,14 @@ async function loadManage() {
 async function addProject(name) {
   await api('POST', '/api/projects', { name });
   await loadManage();
+}
+
+// Rename keeps the same project id, so all tracked time and notes stay attached.
+async function renameProject(p) {
+  const name = prompt('Rename project', p.name)?.trim();
+  if (!name || name === p.name) return;
+  await api('PUT', `/api/projects/${p.id}/name`, { name });
+  await Promise.all([loadManage(), load()]);
 }
 
 // Build the row of color swatches (plus a "no color" option) for a project.

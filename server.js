@@ -71,6 +71,7 @@ const stmt = {
   insertProject: db.prepare(`INSERT INTO projects (name, created_at) VALUES (?, ?)`),
   archiveProject: db.prepare(`UPDATE projects SET archived = 1 WHERE id = ?`),
   setProjectColor: db.prepare(`UPDATE projects SET color = ? WHERE id = ?`),
+  renameProject: db.prepare(`UPDATE projects SET name = ? WHERE id = ?`),
   projectExists: db.prepare(`SELECT id FROM projects WHERE id = ? AND archived = 0`),
   // Completed time on a given day per project (excludes the running entry).
   trackedForDay: db.prepare(
@@ -183,6 +184,17 @@ app.put('/api/projects/:id/color', (req, res) => {
   }
   stmt.setProjectColor.run(color, id);
   res.json({ ok: true });
+});
+
+// Rename a project. Existing time entries and notes stay attached (they
+// reference the project by id), so all tracked history is preserved.
+app.put('/api/projects/:id/name', (req, res) => {
+  const id = Number(req.params.id);
+  if (!stmt.projectExists.get(id)) return res.status(404).json({ error: 'Project not found.' });
+  const name = (req.body?.name ?? '').trim();
+  if (!name) return res.status(400).json({ error: 'Project name is required.' });
+  stmt.renameProject.run(name, id);
+  res.json({ ok: true, name });
 });
 
 // Soft delete: move a project to the archive (keeps all its data).
