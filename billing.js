@@ -122,3 +122,106 @@ export function summarizeMonth({
     detail,
   };
 }
+
+// ---- weekly aggregation ---------------------------------------------------
+
+// Shift a YYYY-MM-DD string by n days (local time).
+export function addDays(dateStr, n) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return localDate(new Date(y, m - 1, d + n).getTime());
+}
+
+// Monday of the week containing dateStr (weeks run Mon–Sun).
+export function mondayOf(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dow = (new Date(y, m - 1, d).getDay() + 6) % 7; // 0=Mon … 6=Sun
+  return addDays(dateStr, -dow);
+}
+
+// The seven YYYY-MM-DD dates (Mon..Sun) of the week starting at weekStart.
+export function weekDays(weekStart) {
+  return Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+}
+
+// Round-then-sum rollup shared by the weekly Summary view and its tests. Given
+// each project's raw per-day ms (a 7-length array), it rounds every day
+// INDEPENDENTLY to the nearest quarter hour (when `rounding`) and then sums —
+// the same rule summarizeMonth uses — so the row totals, per-day column totals,
+// and grand total all reconcile with the rounded day cells. With `rounding`
+// false every value is a raw sum, so totals match the unrounded view.
+export function rollupWeek(dailyByProject, { rounding = true } = {}) {
+  const bill = (ms) => (rounding ? roundQuarterMs(ms) : ms);
+  const dayCount = dailyByProject[0]?.length ?? 7;
+  const colTotals = new Array(dayCount).fill(0);
+  const rowTotals = dailyByProject.map((daily) =>
+    daily.reduce((sum, ms, i) => {
+      const billed = bill(ms);
+      colTotals[i] += billed;
+      return sum + billed;
+    }, 0)
+  );
+  const grandTotal = rowTotals.reduce((a, b) => a + b, 0);
+  return { rowTotals, colTotals, grandTotal };
+}
+
+// Aggregate a week's raw entries (+ the running timer) into a per-project,
+// per-day grid with billed totals. Mirrors summarizeMonth's inputs. The server
+// builds the API payload from this; the client re-runs rollupWeek on the raw
+// `daily` grid when the rounding toggle flips (it re-renders without refetching).
+//
+//   weekStart  "YYYY-MM-DD" Monday of the week
+//   entries    [{ projectId, startTime, endTime }]  completed entries (ms epoch)
+//   active     { projectId, startTime } | null      the running timer, if any
+//   names      Map(projectId -> name)
+//   activeIds  Set(projectId) of non-archived projects (for the archived flag)
+//   now        epoch ms used to measure the running timer's duration
+//   rounding   quarter-hour round each day before summing the totals
+export function summarizeWeek({
+  weekStart,
+  entries = [],
+  active = null,
+  names = new Map(),
+  activeIds = new Set(),
+  now = Date.now(),
+  rounding = true,
+}) {
+  const days = weekDays(weekStart);
+  const dayIndex = new Map(days.map((d, i) => [d, i]));
+
+  const dailyByPid = new Map(); // pid -> ms[7]
+  const bump = (pid, ms, dateStr) => {
+    const i = dayIndex.get(dateStr);
+    if (i === undefined) return; // outside this week
+    if (!dailyByPid.has(pid)) dailyByPid.set(pid, [0, 0, 0, 0, 0, 0, 0]);
+    dailyByPid.get(pid)[i] += ms;
+  };
+
+  for (const e of entries) bump(e.projectId, e.endTime - e.startTime, localDate(e.startTime));
+  if (active) bump(active.projectId, now - active.startTime, localDate(active.startTime));
+
+  const nameOf = (pid) => names.get(pid) || `#${pid}`;
+  const includeIds = new Set([...activeIds, ...dailyByPid.keys()]);
+  const projects = [...includeIds]
+    .map((pid) => ({
+      id: pid,
+      name: nameOf(pid),
+      archived: !activeIds.has(pid),
+      daily: dailyByPid.get(pid) || [0, 0, 0, 0, 0, 0, 0],
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const { rowTotals, colTotals, grandTotal } = rollupWeek(
+    projects.map((p) => p.daily),
+    { rounding }
+  );
+  projects.forEach((p, i) => (p.total = rowTotals[i]));
+
+  return {
+    weekStart,
+    weekEnd: days[6],
+    days,
+    projects,
+    dailyTotals: colTotals,
+    grandTotal,
+  };
+}

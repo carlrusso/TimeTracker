@@ -1,3 +1,5 @@
+import { rollupWeek } from '/billing.js';
+
 // ---- tiny helpers ---------------------------------------------------------
 
 const $ = (sel) => document.querySelector(sel);
@@ -68,15 +70,6 @@ function trackTime(ms) {
 }
 function summaryCell(ms) {
   return roundingEnabled ? formatHours(roundQuarter(ms)) : formatHM(ms);
-}
-
-// The billable value of one summary cell: rounded to a quarter hour when the
-// toggle is on, raw otherwise. Summary totals are the SUM of these per-cell
-// values (round-then-sum), so cells always reconcile with the row/column
-// totals — matching the monthly billing math in billing.js. With the toggle
-// off this is the raw value, so totals are unchanged.
-function billCell(ms) {
-  return roundingEnabled ? roundQuarter(ms) : ms;
 }
 
 // Compact form for archive summaries, e.g. "2h 14m".
@@ -406,18 +399,15 @@ function renderSummary(data) {
     })
     .join('');
 
-  // Totals are summed from the per-day billable values (round-then-sum), so
-  // every row/column total reconciles with its cells. The server's raw p.total,
-  // data.dailyTotals, and data.grandTotal are deliberately not used here.
-  const colTotals = [0, 0, 0, 0, 0, 0, 0];
-  const rowTotals = data.projects.map((p) =>
-    p.daily.reduce((sum, ms, i) => {
-      const billed = billCell(ms);
-      colTotals[i] += billed;
-      return sum + billed;
-    }, 0)
+  // Totals come from the shared round-then-sum rollup (billing.js) — the same
+  // math the monthly view runs — so every row/column total reconciles with its
+  // rounded cells. The server sends raw day cells; rounding happens here so the
+  // toggle can re-render without refetching. The server's raw p.total,
+  // data.dailyTotals, and data.grandTotal are deliberately not used.
+  const { rowTotals, colTotals, grandTotal } = rollupWeek(
+    data.projects.map((p) => p.daily),
+    { rounding: roundingEnabled }
   );
-  const grandTotal = rowTotals.reduce((a, b) => a + b, 0);
 
   const body = data.projects
     .map((p, pi) => {
