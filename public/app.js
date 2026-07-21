@@ -70,6 +70,15 @@ function summaryCell(ms) {
   return roundingEnabled ? formatHours(roundQuarter(ms)) : formatHM(ms);
 }
 
+// The billable value of one summary cell: rounded to a quarter hour when the
+// toggle is on, raw otherwise. Summary totals are the SUM of these per-cell
+// values (round-then-sum), so cells always reconcile with the row/column
+// totals — matching the monthly billing math in billing.js. With the toggle
+// off this is the raw value, so totals are unchanged.
+function billCell(ms) {
+  return roundingEnabled ? roundQuarter(ms) : ms;
+}
+
 // Compact form for archive summaries, e.g. "2h 14m".
 function formatShort(ms) {
   const total = Math.floor(ms / 1000);
@@ -397,8 +406,21 @@ function renderSummary(data) {
     })
     .join('');
 
+  // Totals are summed from the per-day billable values (round-then-sum), so
+  // every row/column total reconciles with its cells. The server's raw p.total,
+  // data.dailyTotals, and data.grandTotal are deliberately not used here.
+  const colTotals = [0, 0, 0, 0, 0, 0, 0];
+  const rowTotals = data.projects.map((p) =>
+    p.daily.reduce((sum, ms, i) => {
+      const billed = billCell(ms);
+      colTotals[i] += billed;
+      return sum + billed;
+    }, 0)
+  );
+  const grandTotal = rowTotals.reduce((a, b) => a + b, 0);
+
   const body = data.projects
-    .map((p) => {
+    .map((p, pi) => {
       const cells = p.daily
         .map((ms, i) => {
           const isToday = data.days[i] === data.today;
@@ -406,11 +428,11 @@ function renderSummary(data) {
         })
         .join('');
       const tag = p.archived ? ' <span class="arch-tag">archived</span>' : '';
-      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${summaryCell(p.total) || zero}</td></tr>`;
+      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${summaryCell(rowTotals[pi]) || zero}</td></tr>`;
     })
     .join('');
 
-  const footCells = data.dailyTotals
+  const footCells = colTotals
     .map((ms, i) => {
       const isToday = data.days[i] === data.today;
       return `<td class="${isToday ? 'is-today' : ''}">${summaryCell(ms) || '<span class="zero">–</span>'}</td>`;
@@ -421,7 +443,7 @@ function renderSummary(data) {
     <table class="summary">
       <thead><tr><th class="row-name">Project</th>${head}<th class="row-total">Total</th></tr></thead>
       <tbody>${body}</tbody>
-      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${summaryCell(data.grandTotal) || zero}</td></tr></tfoot>
+      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${summaryCell(grandTotal) || zero}</td></tr></tfoot>
     </table>`;
 
   // Fill project names safely (avoid HTML injection from names).
