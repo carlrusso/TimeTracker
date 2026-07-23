@@ -1,3 +1,5 @@
+import { rollupWeek } from '/billing.js';
+
 // ---- tiny helpers ---------------------------------------------------------
 
 const $ = (sel) => document.querySelector(sel);
@@ -397,8 +399,18 @@ function renderSummary(data) {
     })
     .join('');
 
+  // Totals come from the shared round-then-sum rollup (billing.js) — the same
+  // math the monthly view runs — so every row/column total reconciles with its
+  // rounded cells. The server sends raw day cells; rounding happens here so the
+  // toggle can re-render without refetching. The server's raw p.total,
+  // data.dailyTotals, and data.grandTotal are deliberately not used.
+  const { rowTotals, colTotals, grandTotal } = rollupWeek(
+    data.projects.map((p) => p.daily),
+    { rounding: roundingEnabled }
+  );
+
   const body = data.projects
-    .map((p) => {
+    .map((p, pi) => {
       const cells = p.daily
         .map((ms, i) => {
           const isToday = data.days[i] === data.today;
@@ -406,11 +418,11 @@ function renderSummary(data) {
         })
         .join('');
       const tag = p.archived ? ' <span class="arch-tag">archived</span>' : '';
-      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${summaryCell(p.total) || zero}</td></tr>`;
+      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${summaryCell(rowTotals[pi]) || zero}</td></tr>`;
     })
     .join('');
 
-  const footCells = data.dailyTotals
+  const footCells = colTotals
     .map((ms, i) => {
       const isToday = data.days[i] === data.today;
       return `<td class="${isToday ? 'is-today' : ''}">${summaryCell(ms) || '<span class="zero">–</span>'}</td>`;
@@ -421,7 +433,7 @@ function renderSummary(data) {
     <table class="summary">
       <thead><tr><th class="row-name">Project</th>${head}<th class="row-total">Total</th></tr></thead>
       <tbody>${body}</tbody>
-      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${summaryCell(data.grandTotal) || zero}</td></tr></tfoot>
+      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${summaryCell(grandTotal) || zero}</td></tr></tfoot>
     </table>`;
 
   // Fill project names safely (avoid HTML injection from names).
