@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { db, DB_PATH } from './db.js';
 import { localDate, monthRange, roundQuarterMs, summarizeMonth } from './billing.js';
+import { planReassign } from './entries.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4321;
@@ -112,7 +113,11 @@ const stmt = {
       WHERE project_id = ? AND start_time >= ? AND start_time < ?
       ORDER BY start_time`
   ),
-  getEntry: db.prepare(`SELECT id, start_time AS startTime, end_time AS endTime FROM time_entries WHERE id = ?`),
+  getEntry: db.prepare(
+    `SELECT id, project_id AS projectId, start_time AS startTime, end_time AS endTime
+       FROM time_entries WHERE id = ?`
+  ),
+  reassignEntry: db.prepare(`UPDATE time_entries SET project_id = ? WHERE id = ?`),
   insertManualEntry: db.prepare(
     `INSERT INTO time_entries (project_id, start_time, end_time, created_at) VALUES (?, ?, ?, ?)`
   ),
@@ -274,6 +279,50 @@ app.put('/api/entries/:id', (req, res) => {
 app.delete('/api/entries/:id', (req, res) => {
   stmt.deleteEntry.run(Number(req.params.id));
   res.json({ ok: true });
+});
+
+// Reassign some or all of an entry's time to another project — for time tracked
+// against the wrong project, or a meeting that wandered into another topic.
+// Omit from/to to move the whole block; pass a sub-range to carve just that part
+// out and leave the rest where it is. planReassign() (entries.js) works out the
+// writes; they are applied in one transaction so a middle split can't half-fail.
+app.post('/api/entries/:id/reassign', (req, res) => {
+  const id = Number(req.params.id);
+  const entry = stmt.getEntry.get(id);
+  if (!entry) return res.status(404).json({ error: 'Entry not found.' });
+
+  const projectId = Number(req.body?.projectId);
+  if (!stmt.projectExists.get(projectId)) {
+    return res.status(404).json({ error: 'Target project not found.' });
+  }
+
+  let plan;
+  try {
+    plan = planReassign(entry, { projectId, from: req.body?.from, to: req.body?.to });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  const apply = db.transaction(() => {
+    if (plan.moveWhole) {
+      stmt.reassignEntry.run(projectId, id);
+      return;
+    }
+    const now = Date.now();
+    stmt.updateEntry.run(plan.updateOriginal.startTime, plan.updateOriginal.endTime, id);
+    stmt.insertManualEntry.run(projectId, plan.insertMoved.startTime, plan.insertMoved.endTime, now);
+    if (plan.insertRemainder) {
+      stmt.insertManualEntry.run(
+        entry.projectId,
+        plan.insertRemainder.startTime,
+        plan.insertRemainder.endTime,
+        now
+      );
+    }
+  });
+  apply();
+
+  res.json({ ok: true, movedMs: plan.movedMs, remainingMs: plan.remainingMs });
 });
 
 // Start timing a project. Stops any currently-running timer first.

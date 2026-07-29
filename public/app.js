@@ -558,6 +558,7 @@ async function openEntryModal(project) {
   $('#entryModalTitle').textContent = `${project.name} — ${selectedDate}`;
   $('#newStart').value = '';
   $('#newEnd').value = '';
+  $('#entryStatus').hidden = true;
   $('#entryModal').hidden = false;
   await renderEntries();
 }
@@ -591,12 +592,153 @@ async function renderEntries() {
       }
       <span class="entry-dur">${formatDuration((running ? Date.now() : e.endTime) - e.startTime)}</span>
       <button class="entry-save">Save</button>
+      <button class="entry-reassign-btn" title="Move this time to another project">↗</button>
       <button class="entry-del" title="Delete entry">🗑</button>`;
 
     row.querySelector('.entry-save').addEventListener('click', () => saveEntry(e.id, row, running));
     row.querySelector('.entry-del').addEventListener('click', () => deleteEntry(e.id));
-    list.appendChild(row);
+
+    // The reassign panel lives in a wrapper under the row so it can span the
+    // full modal width instead of squeezing into the row's grid.
+    const wrap = document.createElement('div');
+    wrap.className = 'entry-item';
+    wrap.appendChild(row);
+    row
+      .querySelector('.entry-reassign-btn')
+      .addEventListener('click', () => toggleReassign(wrap, e, running));
+    list.appendChild(wrap);
   }
+}
+
+// ---- reassigning time to another project ---------------------------------
+
+// Read the panel's from/to inputs as epoch ms. The time inputs only carry
+// seconds, but a timer-started entry has millisecond precision — so a value that
+// round-trips through the input lands just outside the entry and would be
+// rejected. Snap anything within a second to the entry's real bounds, which also
+// makes the prefilled defaults read as "the whole entry".
+const SNAP_MS = 1000;
+function readReassignRange(entry, fromInput, toInput) {
+  if (!fromInput.value || !toInput.value) return null;
+  let from = timeStrToMs(selectedDate, fromInput.value);
+  let to = timeStrToMs(selectedDate, toInput.value);
+  if (Math.abs(from - entry.startTime) < SNAP_MS) from = entry.startTime;
+  if (Math.abs(to - entry.endTime) < SNAP_MS) to = entry.endTime;
+  return { from, to };
+}
+
+// Show (or hide) the reassign panel under an entry row.
+function toggleReassign(wrap, entry, running) {
+  const existing = wrap.querySelector('.entry-reassign');
+  if (existing) return existing.remove();
+
+  const panel = $('#reassignTemplate').content.firstElementChild.cloneNode(true);
+  const select = panel.querySelector('.reassign-project');
+  const fromInput = panel.querySelector('.reassign-from');
+  const toInput = panel.querySelector('.reassign-to');
+  const hint = panel.querySelector('.reassign-hint');
+
+  // Only active projects, and never the one the time is already on. Options are
+  // built as elements (not markup) so a project name can't inject HTML.
+  select.appendChild(new Option('Choose a project…', ''));
+  for (const p of state.projects) {
+    if (p.id !== modalProjectId) select.appendChild(new Option(p.name, String(p.id)));
+  }
+
+  // A running timer has no end time, so there is nothing to split — the whole
+  // open block moves, and it keeps running on the other project.
+  if (running) {
+    panel.querySelector('.reassign-range').remove();
+  } else {
+    fromInput.value = msToTimeStr(entry.startTime);
+    toInput.value = msToTimeStr(entry.endTime);
+  }
+
+  // Live description of what the Move button will do, so a partial move is
+  // visible before it is committed.
+  const updateHint = () => {
+    const chosen = select.selectedOptions[0]?.value ? select.selectedOptions[0].textContent : null;
+    const name = chosen ?? 'another project';
+    if (running) {
+      hint.textContent = chosen
+        ? `Moves this running timer to ${name}; it keeps running.`
+        : 'Moves this running timer to another project; it keeps running.';
+      return;
+    }
+    const range = readReassignRange(entry, fromInput, toInput);
+    if (
+      !range ||
+      range.to <= range.from ||
+      range.from < entry.startTime ||
+      range.to > entry.endTime
+    ) {
+      hint.textContent = 'Pick a range inside this entry.';
+      return;
+    }
+    const moved = range.to - range.from;
+    const staying = entry.endTime - entry.startTime - moved;
+    hint.textContent = staying
+      ? `Moves ${formatShort(moved)} to ${name} · ${formatShort(staying)} stays here.`
+      : `Moves the whole entry (${formatShort(moved)}) to ${name}.`;
+  };
+  updateHint();
+
+  for (const el of [select, fromInput, toInput]) {
+    el?.addEventListener('input', updateHint);
+  }
+  panel.querySelector('.reassign-cancel').addEventListener('click', () => panel.remove());
+  panel
+    .querySelector('.reassign-go')
+    .addEventListener('click', () => reassignEntry(entry, running, select, fromInput, toInput));
+
+  wrap.appendChild(panel);
+  select.focus();
+}
+
+async function reassignEntry(entry, running, select, fromInput, toInput) {
+  const projectId = Number(select.value);
+  if (!projectId) return alert('Choose the project to move this time to.');
+
+  const body = { projectId };
+  if (!running) {
+    const range = readReassignRange(entry, fromInput, toInput);
+    if (!range) return alert('Enter both a start and end time.');
+    // Send a range only when it is narrower than the entry; a full-span range
+    // is a whole move, which the server handles without splitting the row.
+    if (range.from !== entry.startTime || range.to !== entry.endTime) {
+      body.from = range.from;
+      body.to = range.to;
+    }
+  }
+
+  let result;
+  try {
+    result = await api('POST', `/api/entries/${entry.id}/reassign`, body);
+  } catch (err) {
+    return alert(err.message);
+  }
+
+  const name = select.selectedOptions[0].textContent;
+  // The moved time leaves this list, so say what happened — otherwise a whole
+  // move just looks like the entry vanished.
+  showEntryStatus(
+    running
+      ? `Moved the running timer to ${name}.`
+      : `Moved ${formatShort(result.movedMs)} to ${name}.` +
+          (result.remainingMs ? ` ${formatShort(result.remainingMs)} stayed here.` : '')
+  );
+  await renderEntries();
+  await load();
+}
+
+function showEntryStatus(text) {
+  const el = $('#entryStatus');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(showEntryStatus.timer);
+  showEntryStatus.timer = setTimeout(() => {
+    el.hidden = true;
+  }, 4000);
 }
 
 async function saveEntry(id, row, running) {

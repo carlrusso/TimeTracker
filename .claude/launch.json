@@ -7,6 +7,12 @@
       "runtimeArgs": ["start"],
       "port": 4321,
       "autoPort": true
+    },
+    {
+      "name": "timetracker-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev"],
+      "port": 4322
     }
   ]
 }
