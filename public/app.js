@@ -1,3 +1,14 @@
+// Pure view math (totals, clock-time resolution) lives in summary.js so it can
+// be unit tested without a DOM — see summary.test.js.
+import {
+  roundQuarter,
+  displayMs,
+  summaryTotals,
+  msToTimeStr,
+  timeStrToMs,
+  resolveEntryRange,
+} from './summary.js';
+
 // ---- tiny helpers ---------------------------------------------------------
 
 const $ = (sel) => document.querySelector(sel);
@@ -29,12 +40,7 @@ function addDays(dateStr, n) {
 // When the "Round to ¼ hr" toggle is on, every displayed/exported duration is
 // rounded independently to the nearest 15 minutes (1:08 → 1:15 = 1.25, 1:06 → 1:00).
 
-const QUARTER_MS = 15 * 60 * 1000;
 let roundingEnabled = localStorage.getItem('roundingEnabled') === '1';
-
-function roundQuarter(ms) {
-  return Math.round(ms / QUARTER_MS) * QUARTER_MS;
-}
 
 function formatDuration(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
@@ -61,13 +67,18 @@ function formatHours(ms) {
 
 // Time text honoring the rounding toggle: decimal hours (rounded to a quarter)
 // when the toggle is on, otherwise the raw clock format. trackTime is the big
-// tracker timer (H:MM:SS when off); summaryCell is a compact table cell (H:MM
-// when off, '' for zero so the table can render a dash).
+// tracker timer (H:MM:SS when off, so it stays exact to the second).
 function trackTime(ms) {
   return roundingEnabled ? formatHours(roundQuarter(ms)) || '0.00' : formatDuration(ms);
 }
+
+// A compact Summary table cell. It formats the value displayMs() says is on
+// screen — NOT the raw one — so a cell and the totals below and beside it are
+// always quantized identically and therefore always add up. Zero renders as ''
+// so the table can show a dash.
 function summaryCell(ms) {
-  return roundingEnabled ? formatHours(roundQuarter(ms)) : formatHM(ms);
+  const shown = displayMs(ms, roundingEnabled);
+  return roundingEnabled ? formatHours(shown) : formatHM(shown);
 }
 
 // Compact form for archive summaries, e.g. "2h 14m".
@@ -78,21 +89,6 @@ function formatShort(ms) {
   if (h) return `${h}h ${m}m`;
   if (m) return `${m}m`;
   return `${total}s`;
-}
-
-// Local "HH:MM:SS" for an epoch ms.
-function msToTimeStr(ms) {
-  const d = new Date(ms);
-  return [d.getHours(), d.getMinutes(), d.getSeconds()]
-    .map((n) => String(n).padStart(2, '0'))
-    .join(':');
-}
-
-// Combine the selected day with a "HH:MM[:SS]" string into epoch ms (local time).
-function timeStrToMs(dateStr, timeStr) {
-  const [y, mo, d] = dateStr.split('-').map(Number);
-  const [h, mi, s = 0] = timeStr.split(':').map(Number);
-  return new Date(y, mo - 1, d, h, mi, s, 0).getTime();
 }
 
 async function api(method, url, body) {
@@ -162,8 +158,16 @@ function projectLiveMs(p) {
   return p.trackedMs + (isActive && state.today ? liveDelta() : 0);
 }
 
+// The day total has to add up to the per-project figures listed above it. With
+// rounding on each card shows its own quarter-hour figure, so the total sums
+// those rather than rounding the raw sum — cards of 1.75 and 4.50 must total
+// 6.25, not the 6.00 the raw 6:03:40 would round to. With rounding off the cards
+// show exact H:MM:SS, so the raw sum already agrees with them.
 function dayTotalMs() {
-  return state.projects.reduce((sum, p) => sum + projectLiveMs(p), 0);
+  return state.projects.reduce(
+    (sum, p) => sum + (roundingEnabled ? displayMs(projectLiveMs(p), true) : projectLiveMs(p)),
+    0
+  );
 }
 
 function tick() {
@@ -389,6 +393,17 @@ function renderSummary(data) {
   // Zero-total placeholder matches the active format (decimal hours vs H:MM).
   const zero = roundingEnabled ? '0.00' : '0:00';
 
+  // Totals SUM THE DISPLAYED CELLS rather than quantizing a raw total once at
+  // the end, so every figure agrees with the ones above and beside it. The
+  // server's own p.total / data.dailyTotals are raw sums and deliberately unused
+  // here: rounding on, they showed 6.00 over cells of 1.75 + 4.50; rounding off,
+  // H:MM floors each cell's seconds away and they showed 6:00 over 5:59.
+  const { rowTotals, dailyTotals, grandTotal } = summaryTotals(
+    data.projects,
+    data.days.length,
+    roundingEnabled
+  );
+
   const head = data.days
     .map((d, i) => {
       const day = Number(d.split('-')[2]);
@@ -398,7 +413,7 @@ function renderSummary(data) {
     .join('');
 
   const body = data.projects
-    .map((p) => {
+    .map((p, pi) => {
       const cells = p.daily
         .map((ms, i) => {
           const isToday = data.days[i] === data.today;
@@ -406,11 +421,11 @@ function renderSummary(data) {
         })
         .join('');
       const tag = p.archived ? ' <span class="arch-tag">archived</span>' : '';
-      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${summaryCell(p.total) || zero}</td></tr>`;
+      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${summaryCell(rowTotals[pi]) || zero}</td></tr>`;
     })
     .join('');
 
-  const footCells = data.dailyTotals
+  const footCells = dailyTotals
     .map((ms, i) => {
       const isToday = data.days[i] === data.today;
       return `<td class="${isToday ? 'is-today' : ''}">${summaryCell(ms) || '<span class="zero">–</span>'}</td>`;
@@ -421,7 +436,7 @@ function renderSummary(data) {
     <table class="summary">
       <thead><tr><th class="row-name">Project</th>${head}<th class="row-total">Total</th></tr></thead>
       <tbody>${body}</tbody>
-      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${summaryCell(data.grandTotal) || zero}</td></tr></tfoot>
+      <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${summaryCell(grandTotal) || zero}</td></tr></tfoot>
     </table>`;
 
   // Fill project names safely (avoid HTML injection from names).
@@ -612,19 +627,13 @@ async function renderEntries() {
 
 // ---- reassigning time to another project ---------------------------------
 
-// Read the panel's from/to inputs as epoch ms. The time inputs only carry
-// seconds, but a timer-started entry has millisecond precision — so a value that
-// round-trips through the input lands just outside the entry and would be
-// rejected. Snap anything within a second to the entry's real bounds, which also
-// makes the prefilled defaults read as "the whole entry".
-const SNAP_MS = 1000;
+// Read the panel's from/to inputs as an epoch-ms range. The bare clock times the
+// inputs hold are resolved against the entry's own days, not against
+// selectedDate — an entry that runs 23:30 → 00:30 is filed under the day it
+// started, so anchoring its end to that day would put the end before the start
+// and make the entry impossible to reassign. See resolveEntryRange in summary.js.
 function readReassignRange(entry, fromInput, toInput) {
-  if (!fromInput.value || !toInput.value) return null;
-  let from = timeStrToMs(selectedDate, fromInput.value);
-  let to = timeStrToMs(selectedDate, toInput.value);
-  if (Math.abs(from - entry.startTime) < SNAP_MS) from = entry.startTime;
-  if (Math.abs(to - entry.endTime) < SNAP_MS) to = entry.endTime;
-  return { from, to };
+  return resolveEntryRange(entry, fromInput.value, toInput.value);
 }
 
 // Show (or hide) the reassign panel under an entry row.
