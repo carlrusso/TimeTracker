@@ -132,6 +132,28 @@ export function overlaps(aStart, aEnd, bStart, bEnd) {
   return aStart < bEnd && bStart < aEnd;
 }
 
+// The stretch of time a write actually claims, for overlap purposes.
+//
+// A completed entry claims [startTime, endTime). A RUNNING one claims
+// [startTime, now) — the time it has already covered, which counts every bit as
+// much as a completed entry's. That is the difference between rejecting a
+// back-dated timer that swallows this morning's work and letting it through.
+// Time the timer has not reached yet belongs to nobody, so it is not claimed.
+//
+// Returns null when nothing is claimed yet: a timer started this instant, or one
+// dated in the future, has covered no ground and can clash with nothing.
+export function guardRange({ startTime, endTime }, now = Date.now()) {
+  const end = endTime ?? now;
+  return end > startTime ? { startTime, endTime: end } : null;
+}
+
+// The entry, if any, already covering the instant `at`. A timer about to start
+// claims no time yet, so it has no range to guard — but if some entry already
+// covers this moment, every second the new timer runs is double-counted.
+export function findCovering(at, existing, opts) {
+  return findOverlap({ startTime: at, endTime: at + 1 }, existing, opts);
+}
+
 // The first entry in `existing` that overlaps [startTime, endTime), or null.
 // The check is deliberately across ALL projects, not just one: time counted
 // twice on two different projects is the double-billing this exists to prevent.

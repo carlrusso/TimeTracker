@@ -5,7 +5,6 @@ import {
   displayMs,
   summaryTotals,
   msToTimeStr,
-  timeStrToMs,
   resolveEntryRange,
   resolveEntryEdit,
   isOvernight,

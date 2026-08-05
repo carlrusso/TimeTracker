@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planReassign, findOverlap, overlaps } from './entries.js';
+import { planReassign, findOverlap, overlaps, guardRange, findCovering } from './entries.js';
 
 const MIN = 60 * 1000;
 const at = (h, mi = 0) => new Date(2026, 6, 29, h, mi, 0, 0).getTime(); // 29 Jul 2026, local
@@ -240,4 +240,54 @@ test('a reassign partitions the original span, so it adds no overlap', () => {
       }
     }
   }
+});
+
+// ---- what a write claims --------------------------------------------------
+
+test('a completed entry claims exactly its own span', () => {
+  const r = guardRange({ startTime: at(9), endTime: at(11) }, at(15));
+  assert.deepEqual(r, { startTime: at(9), endTime: at(11) });
+});
+
+// The regression this exists for: a running entry was exempt from the overlap
+// check, so back-dating a timer swallowed earlier entries silently.
+test('a running entry claims the time it has already covered', () => {
+  const r = guardRange({ startTime: at(9), endTime: null }, at(12));
+  assert.deepEqual(r, { startTime: at(9), endTime: at(12) });
+  // ...and that claim collides with an entry sitting in the middle of it.
+  const existing = [entry(1, at(10), at(11))];
+  assert.equal(findOverlap(r, existing, { now: at(12) })?.id, 1);
+});
+
+test('a timer just started, or dated in the future, claims nothing', () => {
+  assert.equal(guardRange({ startTime: at(12), endTime: null }, at(12)), null);
+  assert.equal(guardRange({ startTime: at(14), endTime: null }, at(12)), null);
+  // Nothing claimed means nothing to reject.
+  assert.equal(findOverlap({ startTime: at(9), endTime: at(9) }, [entry(1, at(8), at(17))]), null);
+});
+
+test('a running entry does not claim time it has not reached', () => {
+  const r = guardRange({ startTime: at(9), endTime: null }, at(12));
+  // An entry entirely after now is untouched by the running timer.
+  assert.equal(findOverlap(r, [entry(1, at(13), at(14))], { now: at(12) }), null);
+});
+
+// ---- starting a timer -----------------------------------------------------
+
+test('an entry spanning this moment blocks starting a timer', () => {
+  const existing = [entry(1, at(9), at(17))];
+  assert.equal(findCovering(at(12), existing)?.id, 1);
+});
+
+test('the moment a block ends is free, so back-to-back timers are fine', () => {
+  // Half-open again: an entry ending at 12:00 does not cover 12:00.
+  assert.equal(findCovering(at(12), [entry(1, at(9), at(12))]), null);
+  // And one starting at 12:00 does cover it.
+  assert.equal(findCovering(at(12), [entry(1, at(12), at(13))])?.id, 1);
+});
+
+test('the currently-running timer never blocks starting another', () => {
+  // It is bounded at now, and [start, now) does not contain now — otherwise
+  // switching projects would be impossible.
+  assert.equal(findCovering(at(12), [entry(1, at(9), null)], { now: at(12) }), null);
 });

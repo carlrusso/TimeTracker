@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { db, DB_PATH } from './db.js';
 import { localDate, monthRange, roundQuarterMs, summarizeMonth } from './billing.js';
-import { planReassign, findOverlap } from './entries.js';
+import { planReassign, findOverlap, guardRange, findCovering } from './entries.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4321;
@@ -306,9 +306,14 @@ app.put('/api/entries/:id', (req, res) => {
     if (endTime <= startTime) {
       return res.status(400).json({ error: 'End time must be after start time.' });
     }
-    // Only a completed entry has a range to compare; a still-running one is
-    // bounded by whenever it stops, so there is nothing definite to check yet.
-    const clash = overlapError({ startTime, endTime }, [id]);
+  }
+  // Guard the stretch this write actually claims. A running entry is NOT exempt:
+  // it has already covered [startTime, now), so back-dating a timer across the
+  // morning's entries double-counts that time just as surely as a completed
+  // entry would. guardRange() returns null when nothing is claimed yet.
+  const guarded = guardRange({ startTime, endTime });
+  if (guarded) {
+    const clash = overlapError(guarded, [id]);
     if (clash) return res.status(409).json({ error: clash });
   }
   stmt.updateEntry.run(startTime, endTime, id);
@@ -372,6 +377,17 @@ app.post('/api/projects/:id/start', (req, res) => {
     return res.status(404).json({ error: 'Project not found.' });
   }
   const now = Date.now();
+  // A starting timer claims no time yet, but every second it runs from here is
+  // double-counted if some entry already covers this moment. Checked before
+  // stopping the current timer so a rejection changes nothing. The running timer
+  // itself can never block this: it is bounded at now, and [start, now) does not
+  // contain now.
+  const covering = findCovering(now, stmt.entriesTouching.all(now + 1, now));
+  if (covering) {
+    return res.status(409).json({
+      error: `A ${covering.projectName} entry already covers right now. Fix or delete it before starting a timer.`,
+    });
+  }
   stmt.stopAllOpen.run(now);
   stmt.insertEntry.run(projectId, now, now);
   res.json({ activeEntry: stmt.activeEntry.get() ?? null });
