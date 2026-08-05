@@ -7,6 +7,8 @@ import {
   msToTimeStr,
   timeStrToMs,
   resolveEntryRange,
+  resolveEntryEdit,
+  isOvernight,
 } from './summary.js';
 
 // ---- tiny helpers ---------------------------------------------------------
@@ -610,7 +612,7 @@ async function renderEntries() {
       <button class="entry-reassign-btn" title="Move this time to another project">↗</button>
       <button class="entry-del" title="Delete entry">🗑</button>`;
 
-    row.querySelector('.entry-save').addEventListener('click', () => saveEntry(e.id, row, running));
+    row.querySelector('.entry-save').addEventListener('click', () => saveEntry(e, row, running));
     row.querySelector('.entry-del').addEventListener('click', () => deleteEntry(e.id));
 
     // The reassign panel lives in a wrapper under the row so it can span the
@@ -750,17 +752,33 @@ function showEntryStatus(text) {
   }, 4000);
 }
 
-async function saveEntry(id, row, running) {
+async function saveEntry(entry, row, running) {
   const startStr = row.querySelector('.entry-start').value;
   if (!startStr) return alert('A start time is required.');
-  const body = { startTime: timeStrToMs(selectedDate, startStr) };
+  let endStr = null;
   if (!running) {
-    const endStr = row.querySelector('.entry-end').value;
+    endStr = row.querySelector('.entry-end').value;
     if (!endStr) return alert('An end time is required.');
-    body.endTime = timeStrToMs(selectedDate, endStr);
   }
+
+  // An end at or before the start means the block runs past midnight, which is
+  // how an overnight entry has to be expressed with two clock times. Confirm
+  // before inventing one — otherwise a typo'd end silently becomes a ~24-hour
+  // entry — but not when the entry already ran overnight, where rolling the end
+  // forward is just preserving what is there.
+  const { startTime, endTime, rolled } = resolveEntryEdit(selectedDate, startStr, endStr);
+  if (rolled && !isOvernight(entry)) {
+    const ok = confirm(
+      `${startStr} → ${endStr} runs past midnight.\n\n` +
+        `Save it as ending the next day (${formatShort(endTime - startTime)})?`
+    );
+    if (!ok) return;
+  }
+
+  const body = { startTime };
+  if (!running) body.endTime = endTime;
   try {
-    await api('PUT', `/api/entries/${id}`, body);
+    await api('PUT', `/api/entries/${entry.id}`, body);
   } catch (err) {
     return alert(err.message);
   }
@@ -779,11 +797,20 @@ async function addEntry() {
   const startStr = $('#newStart').value;
   const endStr = $('#newEnd').value;
   if (!startStr || !endStr) return alert('Enter both a start and end time.');
+
+  // Same past-midnight rule as editing. A brand-new entry has no previous shape
+  // to preserve, so an inferred next-day end is always confirmed.
+  const { startTime, endTime, rolled } = resolveEntryEdit(selectedDate, startStr, endStr);
+  if (rolled) {
+    const ok = confirm(
+      `${startStr} → ${endStr} runs past midnight.\n\n` +
+        `Add it as ending the next day (${formatShort(endTime - startTime)})?`
+    );
+    if (!ok) return;
+  }
+
   try {
-    await api('POST', `/api/projects/${modalProjectId}/entries`, {
-      startTime: timeStrToMs(selectedDate, startStr),
-      endTime: timeStrToMs(selectedDate, endStr),
-    });
+    await api('POST', `/api/projects/${modalProjectId}/entries`, { startTime, endTime });
   } catch (err) {
     return alert(err.message);
   }

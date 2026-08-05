@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planReassign } from './entries.js';
+import { planReassign, findOverlap, overlaps } from './entries.js';
 
 const MIN = 60 * 1000;
 const at = (h, mi = 0) => new Date(2026, 6, 29, h, mi, 0, 0).getTime(); // 29 Jul 2026, local
@@ -135,4 +135,109 @@ test('rejects unparseable range bounds', () => {
 
 test('rejects a missing entry', () => {
   assert.throws(() => planReassign(null, { projectId: 2 }), /not found/);
+});
+
+// ---- overlap detection ----------------------------------------------------
+
+// Reuses the `at()` helper defined at the top of this file.
+const entry = (id, startTime, endTime, projectId = 1) => ({
+  id,
+  projectId,
+  startTime,
+  endTime,
+  projectName: `P${projectId}`,
+});
+
+test('touching entries do not overlap', () => {
+  // The single most important case: stopping one timer and starting another
+  // produces these constantly, as does splitting an entry.
+  assert.equal(overlaps(at(9), at(10), at(10), at(11)), false);
+  assert.equal(overlaps(at(10), at(11), at(9), at(10)), false);
+  assert.equal(findOverlap({ startTime: at(10), endTime: at(11) }, [entry(1, at(9), at(10))]), null);
+});
+
+test('genuinely shared time overlaps, in either direction', () => {
+  assert.equal(overlaps(at(9), at(11), at(10), at(12)), true);
+  assert.equal(overlaps(at(10), at(12), at(9), at(11)), true);
+  // Fully contained, both ways round.
+  assert.equal(overlaps(at(9), at(12), at(10), at(11)), true);
+  assert.equal(overlaps(at(10), at(11), at(9), at(12)), true);
+});
+
+test('a one-second sliver still counts as an overlap', () => {
+  // The real database had several of these, from timers stopped and restarted.
+  const existing = [entry(1, at(13), at(14) + 1000)];
+  const clash = findOverlap({ startTime: at(14), endTime: at(15) }, existing);
+  assert.equal(clash?.id, 1);
+});
+
+test('overlaps are detected across different projects', () => {
+  const existing = [entry(1, at(9), at(11), 1)];
+  const clash = findOverlap({ startTime: at(10), endTime: at(12) }, existing, {});
+  assert.equal(clash?.projectId, 1);
+});
+
+test('the entry being edited is ignored, so it cannot clash with itself', () => {
+  const existing = [entry(7, at(9), at(11))];
+  assert.equal(findOverlap({ startTime: at(9), endTime: at(11) }, existing, { ignoreIds: [7] }), null);
+  // ...but a different entry at the same time still clashes.
+  assert.equal(
+    findOverlap({ startTime: at(9), endTime: at(11) }, existing, { ignoreIds: [8] })?.id,
+    7
+  );
+});
+
+test('a running entry is bounded by now, not treated as infinite', () => {
+  const existing = [entry(1, at(9), null)];
+  const now = at(12);
+  // Before now: shares time with what the timer has already covered.
+  assert.equal(findOverlap({ startTime: at(10), endTime: at(11) }, existing, { now })?.id, 1);
+  // After now: the timer has not covered that ground yet, so no clash.
+  assert.equal(findOverlap({ startTime: at(13), endTime: at(14) }, existing, { now }), null);
+});
+
+test('a zero-length or inverted range clashes with nothing', () => {
+  const existing = [entry(1, at(9), at(17))];
+  assert.equal(findOverlap({ startTime: at(10), endTime: at(10) }, existing), null);
+  assert.equal(findOverlap({ startTime: at(11), endTime: at(10) }, existing), null);
+});
+
+test('an empty schedule never clashes', () => {
+  assert.equal(findOverlap({ startTime: at(9), endTime: at(10) }, []), null);
+  assert.equal(findOverlap({ startTime: at(9), endTime: at(10) }), null);
+});
+
+// This property is why the reassign endpoint deliberately skips the overlap
+// check: whatever planReassign emits covers exactly the span the original entry
+// covered, no more and no less, so it cannot introduce a new clash.
+test('a reassign partitions the original span, so it adds no overlap', () => {
+  const S = at(9);
+  const E = at(17);
+  const cases = [
+    { from: S, to: at(11) }, // leading slice
+    { from: at(15), to: E }, // trailing slice
+    { from: at(11), to: at(13) }, // middle slice
+  ];
+  for (const { from, to } of cases) {
+    const plan = planReassign({ id: 1, projectId: 1, startTime: S, endTime: E }, {
+      projectId: 2,
+      from,
+      to,
+    });
+    const pieces = [plan.updateOriginal, plan.insertRemainder, plan.insertMoved].filter(Boolean);
+    // Every piece sits inside the original span...
+    for (const p of pieces) assert.ok(p.startTime >= S && p.endTime <= E);
+    // ...they add up to it exactly...
+    const covered = pieces.reduce((a, p) => a + (p.endTime - p.startTime), 0);
+    assert.equal(covered, E - S);
+    // ...and none of them overlaps another.
+    for (let i = 0; i < pieces.length; i++) {
+      for (let j = i + 1; j < pieces.length; j++) {
+        assert.equal(
+          overlaps(pieces[i].startTime, pieces[i].endTime, pieces[j].startTime, pieces[j].endTime),
+          false
+        );
+      }
+    }
+  }
 });

@@ -119,3 +119,35 @@ export function planReassign(entry, { projectId, from, to } = {}) {
 
   return plan;
 }
+
+// ---- overlap detection ----------------------------------------------------
+
+// Two tracked blocks conflict when they genuinely share time. Intervals are
+// treated as HALF-OPEN, [start, end): a block that ends at exactly the moment
+// the next begins does not overlap it. That is not a nicety — stopping one timer
+// and starting another produces touching entries constantly, and splitting an
+// entry (planReassign above) produces them by construction, so a closed-interval
+// test would reject the app's own normal output.
+export function overlaps(aStart, aEnd, bStart, bEnd) {
+  return aStart < bEnd && bStart < aEnd;
+}
+
+// The first entry in `existing` that overlaps [startTime, endTime), or null.
+// The check is deliberately across ALL projects, not just one: time counted
+// twice on two different projects is the double-billing this exists to prevent.
+//
+//   candidate  { startTime, endTime }   the range about to be written
+//   existing   [{ id, projectId, startTime, endTime, projectName }]
+//   ignoreIds  ids to skip — the row being edited, which always "overlaps" itself
+//   now        bounds a still-running entry, which has occupied [start, now) so far
+export function findOverlap({ startTime, endTime }, existing = [], { ignoreIds = [], now = Date.now() } = {}) {
+  if (!(endTime > startTime)) return null; // zero-length range touches nothing
+  const skip = new Set(ignoreIds);
+  for (const e of existing) {
+    if (skip.has(e.id)) continue;
+    const end = e.endTime == null ? now : e.endTime;
+    if (!(end > e.startTime)) continue; // a timer started in the future, or a bad row
+    if (overlaps(startTime, endTime, e.startTime, end)) return e;
+  }
+  return null;
+}

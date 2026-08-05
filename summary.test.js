@@ -10,6 +10,8 @@ import {
   timeStrToMs,
   resolveEntryTime,
   resolveEntryRange,
+  resolveEntryEdit,
+  isOvernight,
 } from './public/summary.js';
 
 const min = (n) => n * MINUTE_MS;
@@ -251,4 +253,67 @@ test('a time outside the entry falls back to the start day and stays out of rang
   const resolved = resolveEntryTime(overnight, '03:00:00');
   assert.equal(resolved, new Date(2026, 7, 3, 3, 0).getTime());
   assert.ok(resolved < overnight.startTime);
+});
+
+// ---- editing an entry's times ---------------------------------------------
+
+test('a normal edit keeps both times on the entry\'s own day', () => {
+  const r = resolveEntryEdit('2026-08-03', '09:00:00', '17:00:00');
+  assert.equal(r.startTime, new Date(2026, 7, 3, 9, 0).getTime());
+  assert.equal(r.endTime, new Date(2026, 7, 3, 17, 0).getTime());
+  assert.equal(r.rolled, false);
+});
+
+test('an end before the start rolls to the next day and is flagged', () => {
+  const r = resolveEntryEdit('2026-08-03', '23:30:00', '00:30:00');
+  assert.equal(r.startTime, new Date(2026, 7, 3, 23, 30).getTime());
+  assert.equal(r.endTime, new Date(2026, 7, 4, 0, 30).getTime());
+  assert.equal(r.rolled, true);
+  assert.equal(r.endTime - r.startTime, 60 * MINUTE_MS);
+});
+
+test('an end equal to the start rolls a full day rather than saving nothing', () => {
+  const r = resolveEntryEdit('2026-08-03', '09:00:00', '09:00:00');
+  assert.equal(r.rolled, true);
+  assert.equal(r.endTime - r.startTime, 24 * 60 * MINUTE_MS);
+});
+
+test('rolling the end over a DST boundary uses a calendar day, not 24h', () => {
+  // Mar 8 2026 is US spring-forward: 23:00 Mar 7 → 01:00 Mar 8 is only 1h, not 2h.
+  const r = resolveEntryEdit('2026-03-07', '23:00:00', '01:00:00');
+  assert.equal(r.endTime, new Date(2026, 2, 8, 1, 0).getTime());
+  assert.equal(r.rolled, true);
+});
+
+test('a running entry gets no end time and never rolls', () => {
+  const r = resolveEntryEdit('2026-08-03', '09:00:00', null);
+  assert.equal(r.endTime, null);
+  assert.equal(r.rolled, false);
+  assert.equal(resolveEntryEdit('2026-08-03', '09:00:00', '').endTime, null);
+});
+
+test('isOvernight distinguishes a rolled entry from a same-day one', () => {
+  assert.equal(
+    isOvernight({
+      startTime: new Date(2026, 7, 3, 23, 30).getTime(),
+      endTime: new Date(2026, 7, 4, 0, 30).getTime(),
+    }),
+    true
+  );
+  assert.equal(
+    isOvernight({
+      startTime: new Date(2026, 7, 3, 9, 0).getTime(),
+      endTime: new Date(2026, 7, 3, 17, 0).getTime(),
+    }),
+    false
+  );
+  // A running entry has no end, so it is not overnight yet.
+  assert.equal(isOvernight({ startTime: Date.now(), endTime: null }), false);
+  assert.equal(isOvernight(null), false);
+});
+
+test('an overnight entry edited back to same-day does not roll', () => {
+  const r = resolveEntryEdit('2026-08-03', '23:30:00', '23:45:00');
+  assert.equal(r.rolled, false);
+  assert.equal(r.endTime, new Date(2026, 7, 3, 23, 45).getTime());
 });

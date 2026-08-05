@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { db, DB_PATH } from './db.js';
 import { localDate, monthRange, roundQuarterMs, summarizeMonth } from './billing.js';
-import { planReassign } from './entries.js';
+import { planReassign, findOverlap } from './entries.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4321;
@@ -50,6 +50,30 @@ function msToHMS(ms) {
   const m = Math.floor((t % 3600) / 60);
   const s = t % 60;
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+// ---- overlap guard --------------------------------------------------------
+
+// Reject a write that would make a stretch of time count twice. Returns an error
+// message naming the clash, or null when the range is clear. `ignoreIds` skips
+// the row being edited, which would otherwise always collide with itself.
+//
+// Not applied to reassign: planReassign's outputs partition the original span
+// exactly, so a reassign leaves total occupied time unchanged and cannot create
+// an overlap. Checking it there would only reject reassigns of entries that
+// already overlapped — blocking the very edit that would clean them up.
+function overlapError({ startTime, endTime }, ignoreIds = []) {
+  const clash = findOverlap(
+    { startTime, endTime },
+    stmt.entriesTouching.all(endTime, startTime),
+    { ignoreIds }
+  );
+  if (!clash) return null;
+  const clock = (ms) =>
+    new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const when = clash.endTime == null ? `${clock(clash.startTime)}, still running` :
+    `${clock(clash.startTime)}–${clock(clash.endTime)}`;
+  return `That time overlaps an existing entry: ${clash.projectName} on ${localDate(clash.startTime)} (${when}).`;
 }
 
 function csvField(value) {
@@ -123,6 +147,15 @@ const stmt = {
   ),
   updateEntry: db.prepare(`UPDATE time_entries SET start_time = ?, end_time = ? WHERE id = ?`),
   deleteEntry: db.prepare(`DELETE FROM time_entries WHERE id = ?`),
+  // Candidates that might overlap [?start, ?end) — across every project, since
+  // double-counted time on two projects is the thing worth catching. A running
+  // entry (end_time NULL) is always a candidate; findOverlap() bounds it at now.
+  entriesTouching: db.prepare(
+    `SELECT e.id, e.project_id AS projectId, e.start_time AS startTime,
+            e.end_time AS endTime, p.name AS projectName
+       FROM time_entries e JOIN projects p ON p.id = e.project_id
+      WHERE e.start_time < ? AND (e.end_time IS NULL OR e.end_time > ?)`
+  ),
   stopOpenForProject: db.prepare(
     `UPDATE time_entries SET end_time = ? WHERE end_time IS NULL AND project_id = ?`
   ),
@@ -250,6 +283,9 @@ app.post('/api/projects/:id/entries', (req, res) => {
   if (endTime <= startTime) {
     return res.status(400).json({ error: 'End time must be after start time.' });
   }
+  const clash = overlapError({ startTime, endTime });
+  if (clash) return res.status(409).json({ error: clash });
+
   const info = stmt.insertManualEntry.run(projectId, startTime, endTime, Date.now());
   res.status(201).json({ id: info.lastInsertRowid });
 });
@@ -270,6 +306,10 @@ app.put('/api/entries/:id', (req, res) => {
     if (endTime <= startTime) {
       return res.status(400).json({ error: 'End time must be after start time.' });
     }
+    // Only a completed entry has a range to compare; a still-running one is
+    // bounded by whenever it stops, so there is nothing definite to check yet.
+    const clash = overlapError({ startTime, endTime }, [id]);
+    if (clash) return res.status(409).json({ error: clash });
   }
   stmt.updateEntry.run(startTime, endTime, id);
   res.json({ ok: true });

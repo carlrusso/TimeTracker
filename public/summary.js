@@ -129,6 +129,39 @@ export function resolveEntryTime(entry, timeStr) {
 // also makes the prefilled defaults read as "the whole entry".
 export const SNAP_MS = 1000;
 
+// Resolve the start/end clock strings from the entry editor into epoch ms. The
+// entry is filed under `dateStr`, so the start always belongs to that day — but
+// an end at or before the start means the block runs past midnight, so the end
+// rolls to the next day. Stepped with a calendar day (not +24h) so it stays
+// right across a DST change.
+//
+// `rolled` tells the caller a next-day end was inferred: turning a typo'd end
+// time into a ~24-hour entry is exactly the kind of silent damage a billing app
+// must not do, so the caller confirms before creating an overnight entry that
+// was not one already.
+//
+// endStr null/empty (a running entry) yields endTime null.
+export function resolveEntryEdit(dateStr, startStr, endStr) {
+  const startTime = timeStrToMs(dateStr, startStr);
+  if (!endStr) return { startTime, endTime: null, rolled: false };
+
+  let endTime = timeStrToMs(dateStr, endStr);
+  const rolled = endTime <= startTime;
+  if (rolled) {
+    const [y, mo, d] = dateStr.split('-').map(Number);
+    const [h, mi, s = 0] = endStr.split(':').map(Number);
+    endTime = new Date(y, mo - 1, d + 1, h, mi, s, 0).getTime();
+  }
+  return { startTime, endTime, rolled };
+}
+
+// Whether an entry already ran past midnight — used to decide if a rolled end
+// time is preserving an existing overnight block or inventing a new one.
+export function isOvernight(entry) {
+  if (!entry || entry.endTime == null) return false;
+  return localDateStr(entry.endTime) !== localDateStr(entry.startTime);
+}
+
 // Read a from/to pair of clock strings as an epoch-ms range inside `entry`.
 // Returns null when either side is blank or the entry is still running (an open
 // block has no end, so there is no range to carve out of it).
