@@ -489,6 +489,56 @@ table.detail tbody tr.day-start:first-child th { border-top: none; }
 .entry-save { padding: 7px 12px; font-size: 13px; }
 .entry-del { background: transparent; color: var(--muted); padding: 7px 8px; font-size: 14px; }
 .entry-del:hover { background: var(--surface-2); color: var(--red); }
+.entry-reassign-btn {
+  background: transparent;
+  color: var(--muted);
+  padding: 7px 8px;
+  font-size: 14px;
+}
+.entry-reassign-btn:hover { background: var(--surface-2); color: var(--accent); }
+
+/* ---- reassign panel (under an entry row) ---- */
+.entry-item { display: flex; flex-direction: column; gap: 8px; }
+.entry-reassign {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-left: 8px;
+}
+.reassign-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--muted);
+}
+.reassign-controls label { display: flex; align-items: center; gap: 6px; }
+.reassign-range { display: flex; align-items: center; gap: 6px; }
+/* Keep Move and Cancel together when the row wraps in the narrow modal. */
+.reassign-buttons { display: flex; align-items: center; gap: 8px; }
+.reassign-controls select,
+.reassign-controls input[type="time"] {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-family: inherit;
+  font-size: 13px;
+  color-scheme: dark;
+}
+.reassign-controls select:focus,
+.reassign-controls input[type="time"]:focus { outline: none; border-color: var(--accent); }
+.reassign-go { padding: 6px 12px; font-size: 13px; }
+.reassign-cancel { padding: 6px 10px; font-size: 13px; }
+.reassign-hint { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+.entry-status {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--green);
+}
 
 .entry-add { margin-top: 20px; border-top: 1px solid var(--border); padding-top: 16px; }
 .entry-add h4 {

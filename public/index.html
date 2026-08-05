@@ -110,6 +110,7 @@
       </div>
       <div id="entryList" class="entry-list"></div>
       <p id="entryEmpty" class="entry-empty" hidden>No time entries for this day yet.</p>
+      <p id="entryStatus" class="entry-status" hidden></p>
       <div class="entry-add">
         <h4>Add an entry</h4>
         <div class="entry-row">
@@ -121,6 +122,27 @@
       </div>
     </div>
   </div>
+
+  <!-- Panel for moving some or all of one entry's time to another project.
+       Cloned per entry row by app.js; the times default to the whole entry so
+       the default action is a straight move. -->
+  <template id="reassignTemplate">
+    <div class="entry-reassign">
+      <div class="reassign-controls">
+        <label>Move to <select class="reassign-project"></select></label>
+        <span class="reassign-range">
+          from <input type="time" step="1" class="reassign-from" />
+          <span class="arrow">→</span>
+          <input type="time" step="1" class="reassign-to" />
+        </span>
+        <span class="reassign-buttons">
+          <button class="reassign-go">Move</button>
+          <button class="reassign-cancel ghost">Cancel</button>
+        </span>
+      </div>
+      <p class="reassign-hint"></p>
+    </div>
+  </template>
 
   <script type="module" src="app.js"></script>
 </body>

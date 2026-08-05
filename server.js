@@ -11,6 +11,7 @@ import {
   weekDays,
   summarizeWeek,
 } from './billing.js';
+import { planReassign, findOverlap, guardRange, findCovering } from './entries.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4321;
@@ -52,6 +53,30 @@ function msToHMS(ms) {
   const m = Math.floor((t % 3600) / 60);
   const s = t % 60;
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+// ---- overlap guard --------------------------------------------------------
+
+// Reject a write that would make a stretch of time count twice. Returns an error
+// message naming the clash, or null when the range is clear. `ignoreIds` skips
+// the row being edited, which would otherwise always collide with itself.
+//
+// Not applied to reassign: planReassign's outputs partition the original span
+// exactly, so a reassign leaves total occupied time unchanged and cannot create
+// an overlap. Checking it there would only reject reassigns of entries that
+// already overlapped — blocking the very edit that would clean them up.
+function overlapError({ startTime, endTime }, ignoreIds = []) {
+  const clash = findOverlap(
+    { startTime, endTime },
+    stmt.entriesTouching.all(endTime, startTime),
+    { ignoreIds }
+  );
+  if (!clash) return null;
+  const clock = (ms) =>
+    new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const when = clash.endTime == null ? `${clock(clash.startTime)}, still running` :
+    `${clock(clash.startTime)}–${clock(clash.endTime)}`;
+  return `That time overlaps an existing entry: ${clash.projectName} on ${localDate(clash.startTime)} (${when}).`;
 }
 
 function csvField(value) {
@@ -115,12 +140,25 @@ const stmt = {
       WHERE project_id = ? AND start_time >= ? AND start_time < ?
       ORDER BY start_time`
   ),
-  getEntry: db.prepare(`SELECT id, start_time AS startTime, end_time AS endTime FROM time_entries WHERE id = ?`),
+  getEntry: db.prepare(
+    `SELECT id, project_id AS projectId, start_time AS startTime, end_time AS endTime
+       FROM time_entries WHERE id = ?`
+  ),
+  reassignEntry: db.prepare(`UPDATE time_entries SET project_id = ? WHERE id = ?`),
   insertManualEntry: db.prepare(
     `INSERT INTO time_entries (project_id, start_time, end_time, created_at) VALUES (?, ?, ?, ?)`
   ),
   updateEntry: db.prepare(`UPDATE time_entries SET start_time = ?, end_time = ? WHERE id = ?`),
   deleteEntry: db.prepare(`DELETE FROM time_entries WHERE id = ?`),
+  // Candidates that might overlap [?start, ?end) — across every project, since
+  // double-counted time on two projects is the thing worth catching. A running
+  // entry (end_time NULL) is always a candidate; findOverlap() bounds it at now.
+  entriesTouching: db.prepare(
+    `SELECT e.id, e.project_id AS projectId, e.start_time AS startTime,
+            e.end_time AS endTime, p.name AS projectName
+       FROM time_entries e JOIN projects p ON p.id = e.project_id
+      WHERE e.start_time < ? AND (e.end_time IS NULL OR e.end_time > ?)`
+  ),
   stopOpenForProject: db.prepare(
     `UPDATE time_entries SET end_time = ? WHERE end_time IS NULL AND project_id = ?`
   ),
@@ -248,6 +286,9 @@ app.post('/api/projects/:id/entries', (req, res) => {
   if (endTime <= startTime) {
     return res.status(400).json({ error: 'End time must be after start time.' });
   }
+  const clash = overlapError({ startTime, endTime });
+  if (clash) return res.status(409).json({ error: clash });
+
   const info = stmt.insertManualEntry.run(projectId, startTime, endTime, Date.now());
   res.status(201).json({ id: info.lastInsertRowid });
 });
@@ -269,6 +310,15 @@ app.put('/api/entries/:id', (req, res) => {
       return res.status(400).json({ error: 'End time must be after start time.' });
     }
   }
+  // Guard the stretch this write actually claims. A running entry is NOT exempt:
+  // it has already covered [startTime, now), so back-dating a timer across the
+  // morning's entries double-counts that time just as surely as a completed
+  // entry would. guardRange() returns null when nothing is claimed yet.
+  const guarded = guardRange({ startTime, endTime });
+  if (guarded) {
+    const clash = overlapError(guarded, [id]);
+    if (clash) return res.status(409).json({ error: clash });
+  }
   stmt.updateEntry.run(startTime, endTime, id);
   res.json({ ok: true });
 });
@@ -279,6 +329,50 @@ app.delete('/api/entries/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+// Reassign some or all of an entry's time to another project — for time tracked
+// against the wrong project, or a meeting that wandered into another topic.
+// Omit from/to to move the whole block; pass a sub-range to carve just that part
+// out and leave the rest where it is. planReassign() (entries.js) works out the
+// writes; they are applied in one transaction so a middle split can't half-fail.
+app.post('/api/entries/:id/reassign', (req, res) => {
+  const id = Number(req.params.id);
+  const entry = stmt.getEntry.get(id);
+  if (!entry) return res.status(404).json({ error: 'Entry not found.' });
+
+  const projectId = Number(req.body?.projectId);
+  if (!stmt.projectExists.get(projectId)) {
+    return res.status(404).json({ error: 'Target project not found.' });
+  }
+
+  let plan;
+  try {
+    plan = planReassign(entry, { projectId, from: req.body?.from, to: req.body?.to });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  const apply = db.transaction(() => {
+    if (plan.moveWhole) {
+      stmt.reassignEntry.run(projectId, id);
+      return;
+    }
+    const now = Date.now();
+    stmt.updateEntry.run(plan.updateOriginal.startTime, plan.updateOriginal.endTime, id);
+    stmt.insertManualEntry.run(projectId, plan.insertMoved.startTime, plan.insertMoved.endTime, now);
+    if (plan.insertRemainder) {
+      stmt.insertManualEntry.run(
+        entry.projectId,
+        plan.insertRemainder.startTime,
+        plan.insertRemainder.endTime,
+        now
+      );
+    }
+  });
+  apply();
+
+  res.json({ ok: true, movedMs: plan.movedMs, remainingMs: plan.remainingMs });
+});
+
 // Start timing a project. Stops any currently-running timer first.
 app.post('/api/projects/:id/start', (req, res) => {
   const projectId = Number(req.params.id);
@@ -286,6 +380,21 @@ app.post('/api/projects/:id/start', (req, res) => {
     return res.status(404).json({ error: 'Project not found.' });
   }
   const now = Date.now();
+  // A starting timer claims no time yet, but every second it runs from here is
+  // double-counted if some entry already covers this moment. Checked before
+  // stopping the current timer so a rejection changes nothing.
+  //
+  // `now` is threaded through rather than letting findOverlap read the clock
+  // again: the timer already running is bounded by whatever instant the check
+  // uses, and a second, later reading would put its end AFTER the instant being
+  // tested — so it would report itself as covering now and refuse to let you
+  // switch projects. Same clock reading everywhere, or the guard fights the app.
+  const covering = findCovering(now, stmt.entriesTouching.all(now + 1, now), { now });
+  if (covering) {
+    return res.status(409).json({
+      error: `A ${covering.projectName} entry already covers right now. Fix or delete it before starting a timer.`,
+    });
+  }
   stmt.stopAllOpen.run(now);
   stmt.insertEntry.run(projectId, now, now);
   res.json({ activeEntry: stmt.activeEntry.get() ?? null });

@@ -1,4 +1,16 @@
+// Totals come from the shared round-then-sum rollup in billing.js — the same
+// code the server and the monthly view run, so the Summary reconciles with the
+// invoice. summary.js holds the view-only math with no billing meaning:
+// what a cell displays, and resolving clock times inside an entry.
 import { rollupWeek } from '/billing.js';
+import {
+  roundQuarter,
+  displayMs,
+  msToTimeStr,
+  resolveEntryRange,
+  resolveEntryEdit,
+  isOvernight,
+} from './summary.js';
 
 // ---- tiny helpers ---------------------------------------------------------
 
@@ -31,12 +43,7 @@ function addDays(dateStr, n) {
 // When the "Round to ¼ hr" toggle is on, every displayed/exported duration is
 // rounded independently to the nearest 15 minutes (1:08 → 1:15 = 1.25, 1:06 → 1:00).
 
-const QUARTER_MS = 15 * 60 * 1000;
 let roundingEnabled = localStorage.getItem('roundingEnabled') === '1';
-
-function roundQuarter(ms) {
-  return Math.round(ms / QUARTER_MS) * QUARTER_MS;
-}
 
 function formatDuration(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
@@ -63,13 +70,18 @@ function formatHours(ms) {
 
 // Time text honoring the rounding toggle: decimal hours (rounded to a quarter)
 // when the toggle is on, otherwise the raw clock format. trackTime is the big
-// tracker timer (H:MM:SS when off); summaryCell is a compact table cell (H:MM
-// when off, '' for zero so the table can render a dash).
+// tracker timer (H:MM:SS when off, so it stays exact to the second).
 function trackTime(ms) {
   return roundingEnabled ? formatHours(roundQuarter(ms)) || '0.00' : formatDuration(ms);
 }
+
+// A compact Summary table cell. It formats the value displayMs() says is on
+// screen — NOT the raw one — so a cell and the totals below and beside it are
+// always quantized identically and therefore always add up. Zero renders as ''
+// so the table can show a dash.
 function summaryCell(ms) {
-  return roundingEnabled ? formatHours(roundQuarter(ms)) : formatHM(ms);
+  const shown = displayMs(ms, roundingEnabled);
+  return roundingEnabled ? formatHours(shown) : formatHM(shown);
 }
 
 // Compact form for archive summaries, e.g. "2h 14m".
@@ -80,21 +92,6 @@ function formatShort(ms) {
   if (h) return `${h}h ${m}m`;
   if (m) return `${m}m`;
   return `${total}s`;
-}
-
-// Local "HH:MM:SS" for an epoch ms.
-function msToTimeStr(ms) {
-  const d = new Date(ms);
-  return [d.getHours(), d.getMinutes(), d.getSeconds()]
-    .map((n) => String(n).padStart(2, '0'))
-    .join(':');
-}
-
-// Combine the selected day with a "HH:MM[:SS]" string into epoch ms (local time).
-function timeStrToMs(dateStr, timeStr) {
-  const [y, mo, d] = dateStr.split('-').map(Number);
-  const [h, mi, s = 0] = timeStr.split(':').map(Number);
-  return new Date(y, mo - 1, d, h, mi, s, 0).getTime();
 }
 
 async function api(method, url, body) {
@@ -164,8 +161,16 @@ function projectLiveMs(p) {
   return p.trackedMs + (isActive && state.today ? liveDelta() : 0);
 }
 
+// The day total has to add up to the per-project figures listed above it. With
+// rounding on each card shows its own quarter-hour figure, so the total sums
+// those rather than rounding the raw sum — cards of 1.75 and 4.50 must total
+// 6.25, not the 6.00 the raw 6:03:40 would round to. With rounding off the cards
+// show exact H:MM:SS, so the raw sum already agrees with them.
 function dayTotalMs() {
-  return state.projects.reduce((sum, p) => sum + projectLiveMs(p), 0);
+  return state.projects.reduce(
+    (sum, p) => sum + (roundingEnabled ? displayMs(projectLiveMs(p), true) : projectLiveMs(p)),
+    0
+  );
 }
 
 function tick() {
@@ -400,13 +405,21 @@ function renderSummary(data) {
     .join('');
 
   // Totals come from the shared round-then-sum rollup (billing.js) — the same
-  // math the monthly view runs — so every row/column total reconciles with its
-  // rounded cells. The server sends raw day cells; rounding happens here so the
-  // toggle can re-render without refetching. The server's raw p.total,
-  // data.dailyTotals, and data.grandTotal are deliberately not used.
+  // math the monthly view and the server run — so every row/column total
+  // reconciles with its cells. The server sends raw day cells; quantizing
+  // happens here so the toggle can re-render without refetching. The server's
+  // raw p.total, data.dailyTotals and data.grandTotal are deliberately unused.
+  //
+  // Each cell is first reduced to EXACTLY what the table prints: quarter-hours
+  // when the toggle is on, whole minutes when it is off (H:MM has no room for
+  // seconds). rollupWeek then just adds them up — hence `rounding: false`, which
+  // would otherwise quarter-round a second time. Rounding on, this is identical
+  // to rollupWeek's own round-then-sum, since displayMs(ms, true) IS
+  // roundQuarterMs. Rounding off, it is what stops a column of 2:35 + 1:12 +
+  // 2:12 from sitting under a total of 6:00.
   const { rowTotals, colTotals, grandTotal } = rollupWeek(
-    data.projects.map((p) => p.daily),
-    { rounding: roundingEnabled }
+    data.projects.map((p) => p.daily.map((ms) => displayMs(ms, roundingEnabled))),
+    { rounding: false }
   );
 
   const body = data.projects
@@ -570,6 +583,7 @@ async function openEntryModal(project) {
   $('#entryModalTitle').textContent = `${project.name} — ${selectedDate}`;
   $('#newStart').value = '';
   $('#newEnd').value = '';
+  $('#entryStatus').hidden = true;
   $('#entryModal').hidden = false;
   await renderEntries();
 }
@@ -603,25 +617,176 @@ async function renderEntries() {
       }
       <span class="entry-dur">${formatDuration((running ? Date.now() : e.endTime) - e.startTime)}</span>
       <button class="entry-save">Save</button>
+      <button class="entry-reassign-btn" title="Move this time to another project">↗</button>
       <button class="entry-del" title="Delete entry">🗑</button>`;
 
-    row.querySelector('.entry-save').addEventListener('click', () => saveEntry(e.id, row, running));
+    row.querySelector('.entry-save').addEventListener('click', () => saveEntry(e, row, running));
     row.querySelector('.entry-del').addEventListener('click', () => deleteEntry(e.id));
-    list.appendChild(row);
+
+    // The reassign panel lives in a wrapper under the row so it can span the
+    // full modal width instead of squeezing into the row's grid.
+    const wrap = document.createElement('div');
+    wrap.className = 'entry-item';
+    wrap.appendChild(row);
+    row
+      .querySelector('.entry-reassign-btn')
+      .addEventListener('click', () => toggleReassign(wrap, e, running));
+    list.appendChild(wrap);
   }
 }
 
-async function saveEntry(id, row, running) {
+// ---- reassigning time to another project ---------------------------------
+
+// Read the panel's from/to inputs as an epoch-ms range. The bare clock times the
+// inputs hold are resolved against the entry's own days, not against
+// selectedDate — an entry that runs 23:30 → 00:30 is filed under the day it
+// started, so anchoring its end to that day would put the end before the start
+// and make the entry impossible to reassign. See resolveEntryRange in summary.js.
+function readReassignRange(entry, fromInput, toInput) {
+  return resolveEntryRange(entry, fromInput.value, toInput.value);
+}
+
+// Show (or hide) the reassign panel under an entry row.
+function toggleReassign(wrap, entry, running) {
+  const existing = wrap.querySelector('.entry-reassign');
+  if (existing) return existing.remove();
+
+  const panel = $('#reassignTemplate').content.firstElementChild.cloneNode(true);
+  const select = panel.querySelector('.reassign-project');
+  const fromInput = panel.querySelector('.reassign-from');
+  const toInput = panel.querySelector('.reassign-to');
+  const hint = panel.querySelector('.reassign-hint');
+
+  // Only active projects, and never the one the time is already on. Options are
+  // built as elements (not markup) so a project name can't inject HTML.
+  select.appendChild(new Option('Choose a project…', ''));
+  for (const p of state.projects) {
+    if (p.id !== modalProjectId) select.appendChild(new Option(p.name, String(p.id)));
+  }
+
+  // A running timer has no end time, so there is nothing to split — the whole
+  // open block moves, and it keeps running on the other project.
+  if (running) {
+    panel.querySelector('.reassign-range').remove();
+  } else {
+    fromInput.value = msToTimeStr(entry.startTime);
+    toInput.value = msToTimeStr(entry.endTime);
+  }
+
+  // Live description of what the Move button will do, so a partial move is
+  // visible before it is committed.
+  const updateHint = () => {
+    const chosen = select.selectedOptions[0]?.value ? select.selectedOptions[0].textContent : null;
+    const name = chosen ?? 'another project';
+    if (running) {
+      hint.textContent = chosen
+        ? `Moves this running timer to ${name}; it keeps running.`
+        : 'Moves this running timer to another project; it keeps running.';
+      return;
+    }
+    const range = readReassignRange(entry, fromInput, toInput);
+    if (
+      !range ||
+      range.to <= range.from ||
+      range.from < entry.startTime ||
+      range.to > entry.endTime
+    ) {
+      hint.textContent = 'Pick a range inside this entry.';
+      return;
+    }
+    const moved = range.to - range.from;
+    const staying = entry.endTime - entry.startTime - moved;
+    hint.textContent = staying
+      ? `Moves ${formatShort(moved)} to ${name} · ${formatShort(staying)} stays here.`
+      : `Moves the whole entry (${formatShort(moved)}) to ${name}.`;
+  };
+  updateHint();
+
+  for (const el of [select, fromInput, toInput]) {
+    el?.addEventListener('input', updateHint);
+  }
+  panel.querySelector('.reassign-cancel').addEventListener('click', () => panel.remove());
+  panel
+    .querySelector('.reassign-go')
+    .addEventListener('click', () => reassignEntry(entry, running, select, fromInput, toInput));
+
+  wrap.appendChild(panel);
+  select.focus();
+}
+
+async function reassignEntry(entry, running, select, fromInput, toInput) {
+  const projectId = Number(select.value);
+  if (!projectId) return alert('Choose the project to move this time to.');
+
+  const body = { projectId };
+  if (!running) {
+    const range = readReassignRange(entry, fromInput, toInput);
+    if (!range) return alert('Enter both a start and end time.');
+    // Send a range only when it is narrower than the entry; a full-span range
+    // is a whole move, which the server handles without splitting the row.
+    if (range.from !== entry.startTime || range.to !== entry.endTime) {
+      body.from = range.from;
+      body.to = range.to;
+    }
+  }
+
+  let result;
+  try {
+    result = await api('POST', `/api/entries/${entry.id}/reassign`, body);
+  } catch (err) {
+    return alert(err.message);
+  }
+
+  const name = select.selectedOptions[0].textContent;
+  // The moved time leaves this list, so say what happened — otherwise a whole
+  // move just looks like the entry vanished.
+  showEntryStatus(
+    running
+      ? `Moved the running timer to ${name}.`
+      : `Moved ${formatShort(result.movedMs)} to ${name}.` +
+          (result.remainingMs ? ` ${formatShort(result.remainingMs)} stayed here.` : '')
+  );
+  await renderEntries();
+  await load();
+}
+
+function showEntryStatus(text) {
+  const el = $('#entryStatus');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(showEntryStatus.timer);
+  showEntryStatus.timer = setTimeout(() => {
+    el.hidden = true;
+  }, 4000);
+}
+
+async function saveEntry(entry, row, running) {
   const startStr = row.querySelector('.entry-start').value;
   if (!startStr) return alert('A start time is required.');
-  const body = { startTime: timeStrToMs(selectedDate, startStr) };
+  let endStr = null;
   if (!running) {
-    const endStr = row.querySelector('.entry-end').value;
+    endStr = row.querySelector('.entry-end').value;
     if (!endStr) return alert('An end time is required.');
-    body.endTime = timeStrToMs(selectedDate, endStr);
   }
+
+  // An end at or before the start means the block runs past midnight, which is
+  // how an overnight entry has to be expressed with two clock times. Confirm
+  // before inventing one — otherwise a typo'd end silently becomes a ~24-hour
+  // entry — but not when the entry already ran overnight, where rolling the end
+  // forward is just preserving what is there.
+  const { startTime, endTime, rolled } = resolveEntryEdit(selectedDate, startStr, endStr);
+  if (rolled && !isOvernight(entry)) {
+    const ok = confirm(
+      `${startStr} → ${endStr} runs past midnight.\n\n` +
+        `Save it as ending the next day (${formatShort(endTime - startTime)})?`
+    );
+    if (!ok) return;
+  }
+
+  const body = { startTime };
+  if (!running) body.endTime = endTime;
   try {
-    await api('PUT', `/api/entries/${id}`, body);
+    await api('PUT', `/api/entries/${entry.id}`, body);
   } catch (err) {
     return alert(err.message);
   }
@@ -640,11 +805,20 @@ async function addEntry() {
   const startStr = $('#newStart').value;
   const endStr = $('#newEnd').value;
   if (!startStr || !endStr) return alert('Enter both a start and end time.');
+
+  // Same past-midnight rule as editing. A brand-new entry has no previous shape
+  // to preserve, so an inferred next-day end is always confirmed.
+  const { startTime, endTime, rolled } = resolveEntryEdit(selectedDate, startStr, endStr);
+  if (rolled) {
+    const ok = confirm(
+      `${startStr} → ${endStr} runs past midnight.\n\n` +
+        `Add it as ending the next day (${formatShort(endTime - startTime)})?`
+    );
+    if (!ok) return;
+  }
+
   try {
-    await api('POST', `/api/projects/${modalProjectId}/entries`, {
-      startTime: timeStrToMs(selectedDate, startStr),
-      endTime: timeStrToMs(selectedDate, endStr),
-    });
+    await api('POST', `/api/projects/${modalProjectId}/entries`, { startTime, endTime });
   } catch (err) {
     return alert(err.message);
   }
