@@ -14,7 +14,7 @@ export function roundQuarter(ms) {
   return Math.round(ms / QUARTER_MS) * QUARTER_MS;
 }
 
-// ---- summary totals -------------------------------------------------------
+// ---- what a cell displays -------------------------------------------------
 
 // The amount a single cell actually *shows*, as epoch ms. This is the whole
 // point of the module: the Summary table never displays raw milliseconds, so
@@ -34,35 +34,6 @@ export function roundQuarter(ms) {
 export function displayMs(ms, rounding) {
   if (!(ms > 0)) return 0;
   return rounding ? roundQuarter(ms) : Math.round(ms / MINUTE_MS) * MINUTE_MS;
-}
-
-// Row, column and grand totals for the Summary table, computed by SUMMING THE
-// DISPLAYED CELL VALUES rather than by totalling raw time and quantizing once at
-// the end. Those two are not the same number — 1:37 + 4:26 shows as 1.75 + 4.50
-// when rounding, but the raw sum rounds to 6.00 — and a table whose total
-// contradicts the figures above it is worse than one that is a minute light.
-// This is the same rule billing.js applies per day before summing a month.
-//
-//   projects  [{ daily: [ms, ...] }]  one entry per day, in column order
-//   dayCount  number of day columns (rows shorter than this count as 0)
-//   rounding  whether the "Round to ¼ hr" toggle is on
-//
-// Returns { rowTotals, dailyTotals, grandTotal }, all in ms and all already
-// quantized, so formatting them again is a no-op.
-export function summaryTotals(projects, dayCount, rounding) {
-  const cell = (ms) => displayMs(ms, rounding);
-
-  const rowTotals = projects.map((p) =>
-    (p.daily || []).slice(0, dayCount).reduce((a, ms) => a + cell(ms), 0)
-  );
-
-  const dailyTotals = Array.from({ length: dayCount }, (_, i) =>
-    projects.reduce((a, p) => a + cell(p.daily?.[i]), 0)
-  );
-
-  // Summing the columns and summing the rows give the same number (both are the
-  // sum of every quantized cell), so either is a valid grand total.
-  return { rowTotals, dailyTotals, grandTotal: dailyTotals.reduce((a, b) => a + b, 0) };
 }
 
 // ---- clock times within an entry ------------------------------------------

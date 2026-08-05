@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { rollupWeek, roundQuarterMs } from './billing.js';
 import {
   MINUTE_MS,
   QUARTER_MS,
+  roundQuarter,
   displayMs,
-  summaryTotals,
   localDateStr,
   msToTimeStr,
   timeStrToMs,
@@ -55,10 +56,37 @@ test('empty, negative and non-numeric cells collapse to zero', () => {
   }
 });
 
-// ---- summaryTotals --------------------------------------------------------
+// summary.js keeps its own roundQuarter because it must load in the browser AND
+// in Node, while billing.js reaches the browser only over an absolute /billing.js
+// route. Two copies of one rule is how the totals drifted apart in the first
+// place, so pin them together.
+test('the display quantum agrees with the billing quantum, exactly', () => {
+  for (let m = 0; m <= 24 * 60; m++) {
+    const ms = m * MINUTE_MS;
+    assert.equal(roundQuarter(ms), roundQuarterMs(ms), `${m} minutes`);
+  }
+  // Including the halfway points, where a tie-break difference would show up.
+  for (const ms of [7.5, 22.5, 37.5, 52.5].map((m) => m * MINUTE_MS)) {
+    assert.equal(roundQuarter(ms), roundQuarterMs(ms));
+  }
+  // ...and that is what displayMs bills with when the toggle is on.
+  assert.equal(displayMs(97 * MINUTE_MS, true), roundQuarterMs(97 * MINUTE_MS));
+});
 
-// The regression that prompted this module: the user's own week, where the
-// rounded cells read 1.75 + 4.50 under a column total of 6.00.
+// ---- summary rollup -------------------------------------------------------
+
+// Exactly what renderSummary does: reduce each cell to what the table prints,
+// then let billing.js's shared rollup add them up. Tested as a composition
+// because that composition is the thing that ships — rollupWeek's own
+// round-then-sum is covered in billing.test.js.
+const summaryRollup = (grid, rounding) =>
+  rollupWeek(
+    grid.map((row) => row.map((ms) => displayMs(ms, rounding))),
+    { rounding: false }
+  );
+
+// The regression that started all this: the user's own week, where rounded cells
+// of 1.75 and 4.50 sat under a column total of 6.00.
 test('rounding on: column total equals the sum of the rounded cells', () => {
   // The two cells display as 1:37 and 4:26 unrounded, 1.75 and 4.50 rounded.
   // (1:37:40 is past the 1:37:30 tipping point, which is why it rounds UP to
@@ -68,74 +96,65 @@ test('rounding on: column total equals the sum of the rounded cells', () => {
   assert.equal(displayMs(a, true), hm(1, 45)); // 1.75
   assert.equal(displayMs(b, true), hm(4, 30)); // 4.50
 
-  const { dailyTotals, grandTotal } = summaryTotals([{ daily: [a] }, { daily: [b] }], 1, true);
-  assert.equal(dailyTotals[0], hm(6, 15)); // 6.25 = 1.75 + 4.50
+  const { colTotals, grandTotal } = summaryRollup([[a], [b]], true);
+  assert.equal(colTotals[0], hm(6, 15)); // 6.25 = 1.75 + 4.50
   assert.equal(grandTotal, hm(6, 15));
-  // The old behaviour: quantizing the raw total once at the end gave 6.00,
-  // contradicting the two cells above it. That is the bug this guards.
+  // Quantizing the raw total once at the end instead gives 6.00, contradicting
+  // the two cells above it. That is the bug this guards.
   assert.equal(displayMs(a + b, true), hm(6, 0));
 });
 
 test('rounding off: column total equals the sum of the H:MM cells', () => {
   // Cells of 2:35:40, 1:12:40 and 2:12:40 each show one minute up: 2:36 + 1:13 +
   // 2:13 = 6:02, which is what the footer must read.
-  const projects = [
-    { daily: [min(155) + 40_000] },
-    { daily: [min(72) + 40_000] },
-    { daily: [min(132) + 40_000] },
-  ];
-  const { dailyTotals } = summaryTotals(projects, 1, false);
-  assert.equal(dailyTotals[0], min(156 + 73 + 133));
+  const grid = [[min(155) + 40_000], [min(72) + 40_000], [min(132) + 40_000]];
+  const { colTotals } = summaryRollup(grid, false);
+  assert.equal(colTotals[0], min(156 + 73 + 133));
   // And the footer stays within a minute of the true raw sum (6:02:00 here).
   const raw = min(155 + 72 + 132) + 3 * 40_000;
-  assert.ok(Math.abs(dailyTotals[0] - raw) <= min(1));
+  assert.ok(Math.abs(colTotals[0] - raw) <= min(1));
 });
 
 test('row totals sum the displayed cells across the week', () => {
-  const projects = [{ daily: [hm(2, 15), hm(5), hm(4, 26), hm(3), hm(6, 23), 0, 0] }];
-  const { rowTotals } = summaryTotals(projects, 7, true);
-  // 2.25 + 5.00 + 4.50 + 3.00 + 6.50 = 21.25, not the raw 21:04 → 21.00
+  const grid = [[hm(2, 15), hm(5), hm(4, 26), hm(3), hm(6, 23), 0, 0]];
+  const { rowTotals } = summaryRollup(grid, true);
+  // 2.25 + 5.00 + 4.50 + 3.00 + 6.50 = 21.25, not the raw 21:04 -> 21.00
   assert.equal(rowTotals[0], hm(21, 15));
 });
 
 test('rows and columns agree with the grand total', () => {
-  const projects = [
-    { daily: [hm(1, 37), hm(2, 3), 0] },
-    { daily: [hm(4, 26), 0, hm(0, 22)] },
-    { daily: [0, hm(1, 8), hm(3, 51)] },
+  const grid = [
+    [hm(1, 37), hm(2, 3), 0],
+    [hm(4, 26), 0, hm(0, 22)],
+    [0, hm(1, 8), hm(3, 51)],
   ];
   for (const rounding of [true, false]) {
-    const { rowTotals, dailyTotals, grandTotal } = summaryTotals(projects, 3, rounding);
+    const { rowTotals, colTotals, grandTotal } = summaryRollup(grid, rounding);
     assert.equal(rowTotals.reduce((a, b) => a + b, 0), grandTotal);
-    assert.equal(dailyTotals.reduce((a, b) => a + b, 0), grandTotal);
+    assert.equal(colTotals.reduce((a, b) => a + b, 0), grandTotal);
   }
 });
 
 test('totals are already quantized, so re-quantizing them changes nothing', () => {
-  const projects = [{ daily: [hm(1, 37), hm(4, 26)] }, { daily: [hm(0, 8), hm(2, 3)] }];
+  const grid = [[hm(1, 37), hm(4, 26)], [hm(0, 8), hm(2, 3)]];
   for (const rounding of [true, false]) {
-    const { rowTotals, dailyTotals, grandTotal } = summaryTotals(projects, 2, rounding);
-    for (const ms of [...rowTotals, ...dailyTotals, grandTotal]) {
+    const { rowTotals, colTotals, grandTotal } = summaryRollup(grid, rounding);
+    for (const ms of [...rowTotals, ...colTotals, grandTotal]) {
       assert.equal(displayMs(ms, rounding), ms);
     }
   }
 });
 
 test('a project with no time totals zero rather than NaN', () => {
-  const { rowTotals, dailyTotals, grandTotal } = summaryTotals([{ daily: [] }], 3, true);
+  const { rowTotals, colTotals, grandTotal } = summaryRollup([[0, 0, 0]], true);
   assert.equal(rowTotals[0], 0);
-  assert.deepEqual(dailyTotals, [0, 0, 0]);
+  assert.deepEqual(colTotals, [0, 0, 0]);
   assert.equal(grandTotal, 0);
 });
 
-test('days beyond the column count are ignored', () => {
-  const projects = [{ daily: [hm(1), hm(1), hm(1)] }];
-  assert.equal(summaryTotals(projects, 2, true).rowTotals[0], hm(2));
-});
-
 test('a whole quarter-hour week survives rounding untouched', () => {
-  const projects = [{ daily: [QUARTER_MS * 3, QUARTER_MS * 5] }];
-  assert.equal(summaryTotals(projects, 2, true).grandTotal, QUARTER_MS * 8);
+  const { grandTotal } = summaryRollup([[QUARTER_MS * 3, QUARTER_MS * 5]], true);
+  assert.equal(grandTotal, QUARTER_MS * 8);
 });
 
 // ---- clock times ----------------------------------------------------------

@@ -1,9 +1,11 @@
-// Pure view math (totals, clock-time resolution) lives in summary.js so it can
-// be unit tested without a DOM — see summary.test.js.
+// Totals come from the shared round-then-sum rollup in billing.js — the same
+// code the server and the monthly view run, so the Summary reconciles with the
+// invoice. summary.js holds the view-only math with no billing meaning:
+// what a cell displays, and resolving clock times inside an entry.
+import { rollupWeek } from '/billing.js';
 import {
   roundQuarter,
   displayMs,
-  summaryTotals,
   msToTimeStr,
   resolveEntryRange,
   resolveEntryEdit,
@@ -394,17 +396,6 @@ function renderSummary(data) {
   // Zero-total placeholder matches the active format (decimal hours vs H:MM).
   const zero = roundingEnabled ? '0.00' : '0:00';
 
-  // Totals SUM THE DISPLAYED CELLS rather than quantizing a raw total once at
-  // the end, so every figure agrees with the ones above and beside it. The
-  // server's own p.total / data.dailyTotals are raw sums and deliberately unused
-  // here: rounding on, they showed 6.00 over cells of 1.75 + 4.50; rounding off,
-  // H:MM floors each cell's seconds away and they showed 6:00 over 5:59.
-  const { rowTotals, dailyTotals, grandTotal } = summaryTotals(
-    data.projects,
-    data.days.length,
-    roundingEnabled
-  );
-
   const head = data.days
     .map((d, i) => {
       const day = Number(d.split('-')[2]);
@@ -412,6 +403,24 @@ function renderSummary(data) {
       return `<th class="${isToday ? 'is-today' : ''}">${WEEKDAYS[i]}<span class="th-date">${day}</span></th>`;
     })
     .join('');
+
+  // Totals come from the shared round-then-sum rollup (billing.js) — the same
+  // math the monthly view and the server run — so every row/column total
+  // reconciles with its cells. The server sends raw day cells; quantizing
+  // happens here so the toggle can re-render without refetching. The server's
+  // raw p.total, data.dailyTotals and data.grandTotal are deliberately unused.
+  //
+  // Each cell is first reduced to EXACTLY what the table prints: quarter-hours
+  // when the toggle is on, whole minutes when it is off (H:MM has no room for
+  // seconds). rollupWeek then just adds them up — hence `rounding: false`, which
+  // would otherwise quarter-round a second time. Rounding on, this is identical
+  // to rollupWeek's own round-then-sum, since displayMs(ms, true) IS
+  // roundQuarterMs. Rounding off, it is what stops a column of 2:35 + 1:12 +
+  // 2:12 from sitting under a total of 6:00.
+  const { rowTotals, colTotals, grandTotal } = rollupWeek(
+    data.projects.map((p) => p.daily.map((ms) => displayMs(ms, roundingEnabled))),
+    { rounding: false }
+  );
 
   const body = data.projects
     .map((p, pi) => {
@@ -426,7 +435,7 @@ function renderSummary(data) {
     })
     .join('');
 
-  const footCells = dailyTotals
+  const footCells = colTotals
     .map((ms, i) => {
       const isToday = data.days[i] === data.today;
       return `<td class="${isToday ? 'is-today' : ''}">${summaryCell(ms) || '<span class="zero">–</span>'}</td>`;

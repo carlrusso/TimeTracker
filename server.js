@@ -2,7 +2,15 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { db, DB_PATH } from './db.js';
-import { localDate, monthRange, roundQuarterMs, summarizeMonth } from './billing.js';
+import {
+  localDate,
+  monthRange,
+  roundQuarterMs,
+  summarizeMonth,
+  mondayOf,
+  weekDays,
+  summarizeWeek,
+} from './billing.js';
 import { planReassign, findOverlap, guardRange, findCovering } from './entries.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -11,6 +19,12 @@ const PORT = process.env.PORT || 4321;
 const app = express();
 app.use(express.json());
 app.use(express.static(join(__dirname, 'public')));
+
+// The browser imports the shared billing math (rollupWeek) as an ES module.
+// billing.js lives at the project root, outside the static public/ dir.
+app.get('/billing.js', (req, res) => {
+  res.type('application/javascript').sendFile(join(__dirname, 'billing.js'));
+});
 
 // ---- date helpers (all in the server's local timezone) -------------------
 // localDate and monthRange live in billing.js so the billing math can be unit
@@ -32,17 +46,6 @@ function isValidMonth(s) {
   return typeof s === 'string' && /^\d{4}-\d{2}$/.test(s);
 }
 
-function addDays(dateStr, n) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return localDate(new Date(y, m - 1, d + n).getTime());
-}
-
-// Monday of the week containing dateStr (weeks run Mon–Sun).
-function mondayOf(dateStr) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dow = (new Date(y, m - 1, d).getDay() + 6) % 7; // 0=Mon … 6=Sun
-  return addDays(dateStr, -dow);
-}
 
 function msToHMS(ms) {
   const t = Math.floor(ms / 1000);
@@ -436,60 +439,28 @@ app.get('/api/summary/month', (req, res) => {
 
 // ---- weekly summary -------------------------------------------------------
 
-// Per-project, per-day totals for the week containing ?week=YYYY-MM-DD.
+// Per-project, per-day totals for the week containing ?week=YYYY-MM-DD. Returns
+// raw (unrounded) day cells and raw totals; the client applies quarter-hour
+// rounding at display time (round-then-sum) via the shared rollupWeek, so it can
+// re-render on the rounding toggle without refetching.
 app.get('/api/summary', (req, res) => {
   const base = isValidDate(req.query.week) ? req.query.week : localDate(Date.now());
   const weekStart = mondayOf(base);
-  const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+  const days = weekDays(weekStart);
   const [startMs] = dayRange(days[0]);
   const [, endMs] = dayRange(days[6]);
-  const dayIndex = new Map(days.map((d, i) => [d, i]));
 
-  const timeByProject = new Map(); // projectId -> ms[7]
-  const bump = (pid, ms, dateStr) => {
-    const idx = dayIndex.get(dateStr);
-    if (idx === undefined) return;
-    if (!timeByProject.has(pid)) timeByProject.set(pid, [0, 0, 0, 0, 0, 0, 0]);
-    timeByProject.get(pid)[idx] += ms;
-  };
-
-  for (const e of stmt.entriesInRange.all(startMs, endMs)) {
-    bump(e.projectId, e.endTime - e.startTime, localDate(e.startTime));
-  }
-  const active = stmt.activeEntry.get();
-  if (active && active.startTime >= startMs && active.startTime < endMs) {
-    bump(active.projectId, Date.now() - active.startTime, localDate(active.startTime));
-  }
-
-  const names = new Map(stmt.allProjects.all().map((p) => [p.id, p.name]));
-  const activeIds = new Set(stmt.listProjects.all().map((p) => p.id));
-  const includeIds = new Set([...activeIds, ...timeByProject.keys()]);
-
-  const projects = [...includeIds]
-    .map((pid) => {
-      const daily = timeByProject.get(pid) || [0, 0, 0, 0, 0, 0, 0];
-      return {
-        id: pid,
-        name: names.get(pid) || `#${pid}`,
-        archived: !activeIds.has(pid),
-        daily,
-        total: daily.reduce((a, b) => a + b, 0),
-      };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-  const dailyTotals = [0, 0, 0, 0, 0, 0, 0];
-  for (const p of projects) p.daily.forEach((ms, i) => (dailyTotals[i] += ms));
-
-  res.json({
+  const summary = summarizeWeek({
     weekStart,
-    weekEnd: days[6],
-    days,
-    today: localDate(Date.now()),
-    projects,
-    dailyTotals,
-    grandTotal: dailyTotals.reduce((a, b) => a + b, 0),
+    entries: stmt.entriesInRange.all(startMs, endMs),
+    active: stmt.activeEntry.get() ?? null,
+    names: new Map(stmt.allProjects.all().map((p) => [p.id, p.name])),
+    activeIds: new Set(stmt.listProjects.all().map((p) => p.id)),
+    now: Date.now(),
+    rounding: false, // raw sums; the client rounds for display
   });
+
+  res.json({ today: localDate(Date.now()), ...summary });
 });
 
 // ---- CSV export -----------------------------------------------------------

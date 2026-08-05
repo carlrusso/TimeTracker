@@ -6,7 +6,18 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { roundQuarterMs, summarizeMonth, QUARTER_MS } from './billing.js';
+import {
+  roundQuarterMs,
+  summarizeMonth,
+  QUARTER_MS,
+  rollupWeek,
+  summarizeWeek,
+  mondayOf,
+  weekDays,
+  addDays,
+  monthRange,
+  localDate,
+} from './billing.js';
 
 // ---- helpers --------------------------------------------------------------
 
@@ -238,4 +249,199 @@ test('summarizeMonth: an empty month yields no projects and a zero total', () =>
   assert.deepEqual(out.projects, []);
   assert.deepEqual(out.detail, []);
   assert.equal(out.grandBilledMs, 0);
+});
+
+// ---- rollupWeek: round-then-sum -------------------------------------------
+
+// The { startTime, endTime } of an entry starting at h:mi local time on a
+// YYYY-MM-DD string, lasting `minutes`. Callers add their own projectId:
+//   { projectId: 1, ...startOn('2026-07-02', 8, 0, 60) }
+const startOn = (dateStr, h, mi, minutes) => {
+  const [y, mo, d] = dateStr.split('-').map(Number);
+  const start = at(y, mo, d, h, mi);
+  return { startTime: start, endTime: start + minutes * MIN };
+};
+
+test('rollupWeek: totals are the SUM of per-day rounding, not the rounded total', () => {
+  // The reported bug: two days that round to 6.00h and 0.50h on their own
+  // (6.5h round-then-sum), but whose raw sum (6.25h) would round to 6.25.
+  const d1 = 352.5 * MIN; // -> 6.00h
+  const d2 = 22.5 * MIN; //  -> 0.50h
+  const { rowTotals, colTotals, grandTotal } = rollupWeek([[d1, d2, 0, 0, 0, 0, 0]], {
+    rounding: true,
+  });
+  assert.equal(hours(rowTotals[0]), 6.5);
+  assert.equal(hours(grandTotal), 6.5);
+  assert.equal(hours(colTotals[0]), 6.0);
+  assert.equal(hours(colTotals[1]), 0.5);
+});
+
+test('rollupWeek: with rounding off, totals are the raw sums', () => {
+  const d1 = 352.5 * MIN;
+  const d2 = 22.5 * MIN;
+  const { rowTotals, grandTotal } = rollupWeek([[d1, d2, 0, 0, 0, 0, 0]], { rounding: false });
+  assert.equal(rowTotals[0], d1 + d2);
+  assert.equal(grandTotal, d1 + d2);
+});
+
+test('rollupWeek: rows, columns, and grand total all reconcile', () => {
+  const grid = [
+    [8 * MIN, 8 * MIN, 0, 0, 0, 0, 0], // two 8-min days -> 0.25 each
+    [23 * MIN, 0, 0, 0, 0, 0, 0], //      23 min -> 0.5
+  ];
+  const { rowTotals, colTotals, grandTotal } = rollupWeek(grid, { rounding: true });
+  assert.equal(hours(rowTotals[0]), 0.5); // 0.25 + 0.25
+  assert.equal(hours(rowTotals[1]), 0.5);
+  assert.equal(hours(colTotals[0]), 0.75); // 0.25 + 0.5
+  assert.equal(hours(colTotals[1]), 0.25);
+  // The grand total is consistent whether you add across rows or down columns.
+  assert.equal(grandTotal, rowTotals.reduce((a, b) => a + b, 0));
+  assert.equal(grandTotal, colTotals.reduce((a, b) => a + b, 0));
+  assert.equal(hours(grandTotal), 1.0);
+});
+
+test('rollupWeek: an empty grid yields a zero grand total', () => {
+  const { rowTotals, colTotals, grandTotal } = rollupWeek([], { rounding: true });
+  assert.deepEqual(rowTotals, []);
+  assert.deepEqual(colTotals, [0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(grandTotal, 0);
+});
+
+// ---- summarizeWeek: bucketing, timer, archived ----------------------------
+
+test('summarizeWeek: buckets entries by day and bills round-then-sum', () => {
+  const ws = mondayOf('2026-03-11'); // Monday of that week
+  const days = weekDays(ws);
+  const out = summarizeWeek({
+    weekStart: ws,
+    entries: [
+      { projectId: 1, ...startOn(days[0], 9, 0, 68) }, // Mon 1:08 -> 1.25
+      { projectId: 1, ...startOn(days[1], 9, 0, 68) }, // Tue 1:08 -> 1.25
+      { projectId: 1, ...startOn(days[2], 9, 0, 5) }, //  Wed 5 min -> 0 (dropped)
+      { projectId: 2, ...startOn(days[0], 9, 0, 90) }, // Beta Mon 1.5
+    ],
+    names: new Map([[1, 'Acme'], [2, 'Beta']]),
+    activeIds: new Set([1]), // Beta is archived
+  });
+
+  assert.equal(out.weekStart, ws);
+  assert.equal(out.weekEnd, days[6]);
+  assert.deepEqual(out.projects.map((p) => p.name), ['Acme', 'Beta']);
+
+  const byName = Object.fromEntries(out.projects.map((p) => [p.name, p]));
+  assert.equal(byName.Acme.archived, false);
+  assert.equal(byName.Beta.archived, true);
+  // Raw day cells are preserved for display; totals are round-then-sum.
+  assert.equal(byName.Acme.daily[0], 68 * MIN);
+  assert.equal(hours(byName.Acme.total), 2.5); // 1.25 + 1.25 + 0
+  assert.equal(hours(byName.Beta.total), 1.5);
+  assert.equal(hours(out.dailyTotals[0]), 2.75); // Acme 1.25 + Beta 1.5
+  assert.equal(hours(out.dailyTotals[1]), 1.25);
+  assert.equal(hours(out.grandTotal), 4.0);
+});
+
+test('summarizeWeek: bills the running timer using now', () => {
+  const ws = mondayOf('2026-03-11');
+  const days = weekDays(ws);
+  const [y, mo, d] = days[2].split('-').map(Number);
+  const start = at(y, mo, d, 9, 0);
+  const out = summarizeWeek({
+    weekStart: ws,
+    active: { projectId: 1, startTime: start },
+    now: start + 68 * MIN, // 1:08 elapsed -> 1.25
+    names: new Map([[1, 'Acme']]),
+    activeIds: new Set([1]),
+  });
+  assert.equal(out.projects[0].daily[2], 68 * MIN);
+  assert.equal(hours(out.projects[0].total), 1.25);
+});
+
+test('summarizeWeek: entries outside the week are ignored', () => {
+  const ws = mondayOf('2026-03-11');
+  const out = summarizeWeek({
+    weekStart: ws,
+    entries: [{ projectId: 1, ...startOn(addDays(ws, 7), 9, 0, 60) }], // next Monday
+    names: new Map([[1, 'Acme']]),
+    activeIds: new Set([1]),
+  });
+  assert.equal(out.grandTotal, 0);
+});
+
+// ---- weekly ⇄ monthly reconciliation --------------------------------------
+
+test('weekly totals reconcile with the monthly total across a whole month', () => {
+  const month = '2026-07';
+  // Edge cases, all within July 2026 (Jul 1 = Wed, Jul 31 = Fri):
+  const entries = [
+    // Straddle: two days rounding to 6.00h and 0.50h (round-then-sum = 6.5h),
+    // in the boundary week that starts in June.
+    { projectId: 1, ...startOn('2026-07-02', 8, 0, 352.5) },
+    { projectId: 1, ...startOn('2026-07-03', 8, 0, 22.5) },
+    // Two entries on one day sum before rounding: 4 + 4 = 8 min -> 0.25h.
+    { projectId: 2, ...startOn('2026-07-06', 9, 0, 4) },
+    { projectId: 2, ...startOn('2026-07-06', 11, 0, 4) },
+    // A lone sub-threshold day -> rounds away to 0, not billable.
+    { projectId: 2, ...startOn('2026-07-07', 9, 0, 5) },
+    // Ordinary days in other weeks.
+    { projectId: 1, ...startOn('2026-07-15', 9, 0, 68) }, // 1.25h
+    { projectId: 3, ...startOn('2026-07-20', 9, 0, 90) }, // 1.5h
+    { projectId: 3, ...startOn('2026-07-31', 9, 0, 23) }, // 0.5h, boundary week
+  ];
+  const names = new Map([[1, 'Acme'], [2, 'Beta'], [3, 'Gamma']]);
+  const activeIds = new Set([1, 2, 3]);
+
+  const monthOut = summarizeMonth({ monthStr: month, entries, names, activeIds });
+
+  // Every Mon–Sun week that overlaps the month.
+  const [startMs, endMs] = monthRange(month);
+  const lastMonday = mondayOf(localDate(endMs - 1));
+  const weeks = [];
+  for (let ws = mondayOf(localDate(startMs)); ws <= lastMonday; ws = addDays(ws, 7)) {
+    weeks.push(ws);
+  }
+  assert.equal(weeks.length, 5); // Jun 29, Jul 6, Jul 13, Jul 20, Jul 27
+
+  const weekly = weeks.map((ws) =>
+    summarizeWeek({ weekStart: ws, entries, names, activeIds, rounding: true })
+  );
+
+  // Grand totals reconcile: the weeks add up to exactly the monthly total.
+  const weeklyGrand = weekly.reduce((a, wk) => a + wk.grandTotal, 0);
+  assert.equal(weeklyGrand, monthOut.grandBilledMs);
+  assert.equal(hours(weeklyGrand), 10.0);
+
+  // ...and they reconcile per project, too.
+  const monthlyByName = Object.fromEntries(monthOut.projects.map((p) => [p.name, p.billedMs]));
+  const weeklyByName = {};
+  for (const wk of weekly) {
+    for (const p of wk.projects) weeklyByName[p.name] = (weeklyByName[p.name] ?? 0) + p.total;
+  }
+  for (const name of Object.keys(monthlyByName)) {
+    assert.equal(weeklyByName[name], monthlyByName[name], `project ${name} should reconcile`);
+  }
+});
+
+test('weekly ⇄ monthly: a week straddling the boundary counts out-of-month days', () => {
+  // Jul 31 2026 (Fri) and Aug 1 (Sat) share the Jul 27–Aug 2 week. The week
+  // counts both days; July's month total counts only Jul 31. This is why
+  // reconciliation is defined over in-month days.
+  const entries = [
+    { projectId: 1, ...startOn('2026-07-31', 9, 0, 60) }, // July
+    { projectId: 1, ...startOn('2026-08-01', 9, 0, 60) }, // August, same week
+  ];
+  const names = new Map([[1, 'Acme']]);
+  const activeIds = new Set([1]);
+
+  const wk = summarizeWeek({
+    weekStart: mondayOf('2026-07-31'),
+    entries,
+    names,
+    activeIds,
+    rounding: true,
+  });
+  assert.equal(hours(wk.grandTotal), 2.0); // both days in the week
+
+  const julOnly = entries.filter((e) => localDate(e.startTime).startsWith('2026-07'));
+  const monthOut = summarizeMonth({ monthStr: '2026-07', entries: julOnly, names, activeIds });
+  assert.equal(hours(monthOut.grandBilledMs), 1.0); // month counts only July 31
 });
