@@ -382,10 +382,14 @@ app.post('/api/projects/:id/start', (req, res) => {
   const now = Date.now();
   // A starting timer claims no time yet, but every second it runs from here is
   // double-counted if some entry already covers this moment. Checked before
-  // stopping the current timer so a rejection changes nothing. The running timer
-  // itself can never block this: it is bounded at now, and [start, now) does not
-  // contain now.
-  const covering = findCovering(now, stmt.entriesTouching.all(now + 1, now));
+  // stopping the current timer so a rejection changes nothing.
+  //
+  // `now` is threaded through rather than letting findOverlap read the clock
+  // again: the timer already running is bounded by whatever instant the check
+  // uses, and a second, later reading would put its end AFTER the instant being
+  // tested — so it would report itself as covering now and refuse to let you
+  // switch projects. Same clock reading everywhere, or the guard fights the app.
+  const covering = findCovering(now, stmt.entriesTouching.all(now + 1, now), { now });
   if (covering) {
     return res.status(409).json({
       error: `A ${covering.projectName} entry already covers right now. Fix or delete it before starting a timer.`,

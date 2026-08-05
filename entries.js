@@ -150,8 +150,15 @@ export function guardRange({ startTime, endTime }, now = Date.now()) {
 // The entry, if any, already covering the instant `at`. A timer about to start
 // claims no time yet, so it has no range to guard — but if some entry already
 // covers this moment, every second the new timer runs is double-counted.
-export function findCovering(at, existing, opts) {
-  return findOverlap({ startTime: at, endTime: at + 1 }, existing, opts);
+//
+// A running entry is bounded at `at` by default, NOT at a freshly read clock.
+// Reading the clock again here would place the already-running timer's end after
+// the instant being probed, so it would report itself as covering `at` and
+// refuse to let the user switch projects — a race that only shows up once a
+// millisecond happens to elapse between the two readings. Callers may still pass
+// an explicit `now`, but the default is the one that cannot surprise them.
+export function findCovering(at, existing, opts = {}) {
+  return findOverlap({ startTime: at, endTime: at + 1 }, existing, { now: at, ...opts });
 }
 
 // The first entry in `existing` that overlaps [startTime, endTime), or null.

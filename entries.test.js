@@ -291,3 +291,27 @@ test('the currently-running timer never blocks starting another', () => {
   // switching projects would be impossible.
   assert.equal(findCovering(at(12), [entry(1, at(9), null)], { now: at(12) }), null);
 });
+
+// The race this pins down: findCovering used to leave `now` to findOverlap's
+// own Date.now(). That reading lands AFTER the instant being probed, so the
+// already-running timer's bound extended past it and it reported itself as
+// covering the present — turning an ordinary "switch projects mid-timer" into a
+// 409, but only once a millisecond happened to elapse between the two readings.
+// Omitting opts entirely must be safe, because that is how callers will write it.
+test('a running timer never covers the instant probed, even with no opts', () => {
+  // at(12) is in the past relative to the real clock, so a stray Date.now()
+  // inside findOverlap would extend the running entry past it and match.
+  assert.equal(findCovering(at(12), [entry(1, at(9), null)]), null);
+  // The same holds for the exact instant the timer started.
+  assert.equal(findCovering(at(9), [entry(1, at(9), null)]), null);
+});
+
+test('an explicit now still wins over the probed instant', () => {
+  // Bounding at 13:00 means the timer HAS covered 12:00 by then.
+  assert.equal(findCovering(at(12), [entry(1, at(9), null)], { now: at(13) })?.id, 1);
+});
+
+test('a completed entry still blocks the instant it covers, opts or not', () => {
+  assert.equal(findCovering(at(12), [entry(1, at(9), at(17))])?.id, 1);
+  assert.equal(findCovering(at(12), [entry(1, at(9), at(12))]), null); // half-open
+});
