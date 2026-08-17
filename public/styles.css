@@ -432,6 +432,154 @@ table.detail tbody tr.day-start:first-child th { border-top: none; }
 }
 .saved-tag.show { opacity: 1; }
 
+/* ---- day timeline --------------------------------------------------------
+   A single ribbon under the project cards: project color where time is logged,
+   bare track where it isn't. Segments are positioned as percentages of the
+   visible window by buildDayTimeline() in timeline.js. */
+
+.day-timeline {
+  margin-top: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px 16px;
+  box-shadow: var(--shadow);
+}
+
+.tl-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.tl-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin: 0;
+}
+.tl-summary {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.tl-warn { color: var(--red); }
+
+/* Hour labels sit above the track, centred on their gridline. */
+.tl-axis { position: relative; height: 15px; margin-top: 12px; }
+.tl-tick {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-size: 10px;
+  line-height: 1;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tl-tick.noon { color: var(--text); }
+
+.tl-track {
+  position: relative;
+  height: 32px;
+  margin-top: 3px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.tl-line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); }
+
+.tl-seg {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  min-width: 3px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--seg-color, var(--accent));
+  color: rgba(10, 14, 22, 0.92);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+}
+/* The name is truncated by CSS rather than measured and removed in script: a
+   short entry can be a few pixels wide, the ribbon reflows with the window, and
+   a measurement taken before the track has been sized blanks every label. The
+   full name is always in the tooltip. min-width:0 lets the flex item shrink
+   below its text width, which is what makes the ellipsis appear at all. */
+.tl-seg-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tl-seg:hover { filter: brightness(1.12); }
+.tl-seg:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
+/* No color chosen for the project: a hatched neutral block, so it still reads
+   as tracked time rather than as an empty stretch of track. */
+.tl-seg.uncolored {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--surface-2) 0 6px,
+    var(--border) 6px 12px
+  );
+  color: var(--text);
+}
+
+.tl-seg.running {
+  box-shadow: inset 0 0 0 1.5px var(--green);
+}
+
+/* Clipped at midnight: the entry runs on into the next day. */
+.tl-seg.overflow {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.tl-seg.overflow::after {
+  content: "›";
+  position: absolute;
+  right: 1px;
+  font-size: 13px;
+  opacity: 0.75;
+}
+
+/* Double-booked time — shouldn't happen for new entries, but old rows can carry
+   it. Half height so both blocks stay visible, with a marker on the later one. */
+.tl-seg.overlap { top: 15px; }
+.tl-seg.overlap::before { content: "⚠ "; }
+
+.tl-gap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  /* Not pointer-events:none — a gap carries its own tooltip naming the stretch
+     that went untracked. Segments are appended after the gaps, so they still
+     win any pixel the two share. */
+  cursor: default;
+}
+
+.tl-empty { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+
+@media (max-width: 620px) {
+  .tl-summary { margin-left: 0; width: 100%; }
+}
+
 .empty { color: var(--muted); text-align: center; padding: 40px 0; }
 
 /* The hidden attribute must win over flex/grid display rules below. */
