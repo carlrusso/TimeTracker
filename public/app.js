@@ -112,7 +112,7 @@ let selectedMonth = todayStr().slice(0, 7); // YYYY-MM shown in the billing view
 let currentView = 'tracker';
 let state = { date: selectedDate, today: true, activeEntry: null, projects: [] };
 let summary = null; // last loaded summary payload (for export range)
-const pendingNoteTimers = new Map(); // projectId -> timeout handle
+const pendingNoteTimers = new Map(); // projectId -> { timer, date }
 let modalProjectId = null; // project whose entries are open in the editor
 
 // ---- view switching -------------------------------------------------------
@@ -248,7 +248,12 @@ function render() {
 
     const ta = card.querySelector('textarea');
     ta.addEventListener('input', () => scheduleNoteSave(p.id, ta));
-    ta.addEventListener('blur', () => saveNote(p.id, ta.value));
+    ta.addEventListener('blur', () => {
+      const date = pendingNoteTimers.get(p.id)?.date ?? selectedDate;
+      saveNote(p.id, ta.value, null, date).catch((err) =>
+        console.error('Note save failed:', err)
+      );
+    });
 
     wrap.appendChild(card);
   }
@@ -830,20 +835,29 @@ async function addEntry() {
 
 // ---- notes (debounced autosave) ------------------------------------------
 
+// The day a note belongs to is captured when it is typed, never read at save
+// time. load() flushes pending notes, and shiftDate() has already moved
+// selectedDate on by the time it runs — so a note typed just before pressing ›
+// would otherwise be written onto the day being navigated to.
 function scheduleNoteSave(projectId, textarea) {
-  clearTimeout(pendingNoteTimers.get(projectId));
-  pendingNoteTimers.set(
-    projectId,
-    setTimeout(() => saveNote(projectId, textarea.value, textarea), 700)
-  );
+  const date = selectedDate;
+  clearTimeout(pendingNoteTimers.get(projectId)?.timer);
+  pendingNoteTimers.set(projectId, {
+    date,
+    timer: setTimeout(() => saveNote(projectId, textarea.value, textarea, date), 700),
+  });
 }
 
-async function saveNote(projectId, content, textarea) {
-  clearTimeout(pendingNoteTimers.get(projectId));
+async function saveNote(projectId, content, textarea, date = selectedDate) {
+  clearTimeout(pendingNoteTimers.get(projectId)?.timer);
   pendingNoteTimers.delete(projectId);
-  const proj = state.projects.find((p) => p.id === projectId);
-  if (proj) proj.note = content;
-  await api('PUT', `/api/projects/${projectId}/note`, { date: selectedDate, content });
+  // Only touch the in-memory day snapshot when it is the day being saved; a
+  // flush of yesterday's note must not rewrite what's on screen today.
+  if (date === selectedDate) {
+    const proj = state.projects.find((p) => p.id === projectId);
+    if (proj) proj.note = content;
+  }
+  await api('PUT', `/api/projects/${projectId}/note`, { date, content });
   if (textarea) {
     const tag = textarea.parentElement.querySelector('.saved-tag');
     tag.classList.add('show');
@@ -852,10 +866,16 @@ async function saveNote(projectId, content, textarea) {
 }
 
 async function flushNotes() {
-  const ids = [...pendingNoteTimers.keys()];
-  for (const id of ids) {
+  for (const [id, { date }] of [...pendingNoteTimers]) {
     const ta = document.querySelector(`.project[data-id="${id}"] textarea`);
-    if (ta) await saveNote(id, ta.value);
+    if (!ta) continue;
+    // load() awaits this, so a rejected note save must never propagate — it
+    // would abort the day change and leave the view stuck on the old day.
+    try {
+      await saveNote(id, ta.value, null, date);
+    } catch (err) {
+      console.error('Note save failed:', err);
+    }
   }
 }
 
@@ -949,12 +969,12 @@ document.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('beforeunload', () => {
-  for (const id of pendingNoteTimers.keys()) {
+  for (const [id, { date }] of pendingNoteTimers) {
     const ta = document.querySelector(`.project[data-id="${id}"] textarea`);
     if (ta) {
       navigator.sendBeacon(
         `/api/projects/${id}/note`,
-        new Blob([JSON.stringify({ date: selectedDate, content: ta.value })], {
+        new Blob([JSON.stringify({ date, content: ta.value })], {
           type: 'application/json',
         })
       );
