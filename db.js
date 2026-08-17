@@ -48,6 +48,16 @@ db.exec(`
     UNIQUE(project_id, date)
   );
 
+  -- A month that has been totalled and sent out for invoicing. Its presence
+  -- here makes every entry and note in it read-only until it is unlocked.
+  -- billed_ms is the month total frozen at approval: recomputing it on read
+  -- and comparing catches any write that slipped past the route guards.
+  CREATE TABLE IF NOT EXISTS approved_months (
+    month       TEXT    PRIMARY KEY,   -- 'YYYY-MM', local time
+    approved_at INTEGER NOT NULL,
+    billed_ms   INTEGER NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_entries_project ON time_entries(project_id);
   CREATE INDEX IF NOT EXISTS idx_entries_start   ON time_entries(start_time);
 `);

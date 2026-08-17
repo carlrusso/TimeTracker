@@ -22,6 +22,33 @@ export function monthRange(monthStr) {
   return [start, end];
 }
 
+// The "YYYY-MM" an instant falls in. An entry belongs to the month it STARTED
+// in — the same rule summarizeMonth() buckets by — so an entry running from
+// 11pm on Jul 31 to 2am on Aug 1 bills entirely to July.
+export function monthOf(ms) {
+  return localDate(ms).slice(0, 7);
+}
+
+// ---- month approval -------------------------------------------------------
+
+// Whether a month can be approved (locked for invoicing). Returns null when it
+// can, or the reason it cannot.
+//
+// Two rules, both there to keep an approved total from moving afterwards.
+// Starting and stopping a timer are deliberately never blocked — blocking a
+// stop would strand a timer with no way to turn it off — so instead a month is
+// only approvable once no timer can still write into it: the month must be over,
+// and nothing in it may still be running.
+export function canApproveMonth({ month, openEntryCount = 0, now = Date.now() }) {
+  if (month >= monthOf(now)) {
+    return 'A month can only be approved once it is over.';
+  }
+  if (openEntryCount > 0) {
+    return 'A timer is still running in that month. Stop it before approving.';
+  }
+  return null;
+}
+
 // ---- rounding -------------------------------------------------------------
 
 // Quarter-hour (15-minute) rounding — the unit used for billing. Mirrors the

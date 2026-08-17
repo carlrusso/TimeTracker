@@ -3,7 +3,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planReassign, findOverlap, overlaps, guardRange, findCovering } from './entries.js';
+import {
+  planReassign,
+  findOverlap,
+  overlaps,
+  guardRange,
+  findCovering,
+  monthsTouchedByReassign,
+} from './entries.js';
 
 const MIN = 60 * 1000;
 const at = (h, mi = 0) => new Date(2026, 6, 29, h, mi, 0, 0).getTime(); // 29 Jul 2026, local
@@ -314,4 +321,74 @@ test('an explicit now still wins over the probed instant', () => {
 test('a completed entry still blocks the instant it covers, opts or not', () => {
   assert.equal(findCovering(at(12), [entry(1, at(9), at(17))])?.id, 1);
   assert.equal(findCovering(at(12), [entry(1, at(9), at(12))]), null); // half-open
+});
+
+// ---- months touched by a reassign -----------------------------------------
+//
+// These guard the month-approval lock. The subtle case is that a PARTIAL
+// reassign reshapes the original row, and the reshaped start time can land in a
+// different month than the original did — so the months a reassign writes into
+// are not simply the entry's own month.
+
+// An entry that straddles a month boundary: 23:00 on 31 Jul -> 02:00 on 1 Aug.
+// It bills wholly to July, because an entry belongs to the month it started in.
+const straddler = () => ({
+  id: 9,
+  projectId: 1,
+  startTime: new Date(2026, 6, 31, 23, 0, 0, 0).getTime(),
+  endTime: new Date(2026, 7, 1, 2, 0, 0, 0).getTime(),
+});
+const jul31 = (h, mi = 0) => new Date(2026, 6, 31, h, mi, 0, 0).getTime();
+const aug1 = (h, mi = 0) => new Date(2026, 7, 1, h, mi, 0, 0).getTime();
+
+test('whole move: only the entry\'s own month is touched', () => {
+  const e = straddler();
+  const plan = planReassign(e, { projectId: 2 });
+  assert.deepEqual(monthsTouchedByReassign(e, plan), ['2026-07']);
+});
+
+test('leading slice: the original row migrates INTO the next month', () => {
+  // Move 23:00–00:30 away. What is left of the original starts 1 Aug 00:30, so
+  // 1.5h moves off July's invoice and onto August's. Both months are written to.
+  const e = straddler();
+  const plan = planReassign(e, { projectId: 2, from: jul31(23), to: aug1(0, 30) });
+  assert.equal(plan.updateOriginal.startTime, aug1(0, 30));
+  assert.deepEqual(monthsTouchedByReassign(e, plan), ['2026-07', '2026-08']);
+});
+
+test('trailing slice: the moved row lands in the next month', () => {
+  // The original keeps its July start; the carved-out slice starts in August.
+  const e = straddler();
+  const plan = planReassign(e, { projectId: 2, from: aug1(0, 30), to: aug1(2) });
+  assert.equal(plan.updateOriginal.startTime, jul31(23));
+  assert.equal(plan.insertMoved.startTime, aug1(0, 30));
+  assert.deepEqual(monthsTouchedByReassign(e, plan), ['2026-07', '2026-08']);
+});
+
+test('middle split: the remainder row can land in the next month', () => {
+  // Carve out 23:30–00:30. Original keeps 23:00–23:30 (July); the remainder row
+  // starts 1 Aug 00:30 (August); the moved slice starts in July.
+  const e = straddler();
+  const plan = planReassign(e, { projectId: 2, from: jul31(23, 30), to: aug1(0, 30) });
+  assert.equal(plan.insertRemainder.startTime, aug1(0, 30));
+  assert.deepEqual(monthsTouchedByReassign(e, plan), ['2026-07', '2026-08']);
+});
+
+test('an entry wholly inside one month never reports another', () => {
+  const e = base(); // 10:00–12:00 on 29 Jul
+  for (const plan of [
+    planReassign(e, { projectId: 2 }),
+    planReassign(e, { projectId: 2, from: at(10), to: at(11) }),
+    planReassign(e, { projectId: 2, from: at(11), to: at(12) }),
+    planReassign(e, { projectId: 2, from: at(10, 30), to: at(11, 30) }),
+  ]) {
+    assert.deepEqual(monthsTouchedByReassign(e, plan), ['2026-07']);
+  }
+});
+
+test('the returned months are unique and sorted', () => {
+  const e = straddler();
+  const plan = planReassign(e, { projectId: 2, from: jul31(23, 30), to: aug1(0, 30) });
+  const months = monthsTouchedByReassign(e, plan);
+  assert.deepEqual(months, [...new Set(months)].sort());
 });

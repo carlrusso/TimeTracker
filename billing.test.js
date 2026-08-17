@@ -17,6 +17,8 @@ import {
   addDays,
   monthRange,
   localDate,
+  monthOf,
+  canApproveMonth,
 } from './billing.js';
 
 // ---- helpers --------------------------------------------------------------
@@ -444,4 +446,71 @@ test('weekly ⇄ monthly: a week straddling the boundary counts out-of-month day
   const julOnly = entries.filter((e) => localDate(e.startTime).startsWith('2026-07'));
   const monthOut = summarizeMonth({ monthStr: '2026-07', entries: julOnly, names, activeIds });
   assert.equal(hours(monthOut.grandBilledMs), 1.0); // month counts only July 31
+});
+
+// ---- monthOf --------------------------------------------------------------
+
+test('monthOf: an entry belongs to the month it STARTED in', () => {
+  // 23:00 on 31 Jul -> 02:00 on 1 Aug. The entry bills wholly to July, so the
+  // month must come from the start, never the end.
+  assert.equal(monthOf(at(2026, 7, 31, 23, 0)), '2026-07');
+  assert.equal(monthOf(at(2026, 8, 1, 2, 0)), '2026-08');
+});
+
+test('monthOf: month boundaries are inclusive at the start, exclusive at the end', () => {
+  assert.equal(monthOf(at(2026, 8, 1, 0, 0)), '2026-08'); // first instant
+  assert.equal(monthOf(at(2026, 8, 31, 23, 59)), '2026-08'); // last minute
+  assert.equal(monthOf(at(2026, 9, 1, 0, 0)), '2026-09');
+});
+
+test('monthOf: agrees with the range summarizeMonth buckets by', () => {
+  // Whatever monthOf claims, monthRange must contain it — otherwise a locked
+  // month and a billed month could disagree about the same entry.
+  const [start, end] = monthRange('2026-07');
+  const lastMs = at(2026, 7, 31, 23, 59) + 59_000;
+  assert.equal(monthOf(start), '2026-07');
+  assert.equal(monthOf(lastMs), '2026-07');
+  assert.ok(lastMs < end);
+  assert.equal(monthOf(end), '2026-08'); // end is the next month's first instant
+});
+
+// ---- canApproveMonth ------------------------------------------------------
+
+test('canApproveMonth: a finished, quiet month can be approved', () => {
+  assert.equal(canApproveMonth({ month: '2026-07', now: at(2026, 8, 17, 12) }), null);
+});
+
+test('canApproveMonth: refuses the current month', () => {
+  // Approving a month you are still working in would freeze a total that the
+  // very next timer stop moves — and stopping a timer is never blocked.
+  const why = canApproveMonth({ month: '2026-08', now: at(2026, 8, 17, 12) });
+  assert.match(why, /once it is over/);
+});
+
+test('canApproveMonth: refuses a future month', () => {
+  assert.match(canApproveMonth({ month: '2026-09', now: at(2026, 8, 17, 12) }), /once it is over/);
+  assert.match(canApproveMonth({ month: '2027-01', now: at(2026, 8, 17, 12) }), /once it is over/);
+});
+
+test('canApproveMonth: refuses a finished month that still has a timer running', () => {
+  // A timer started 31 Aug and still running on 2 Sep would write end_time into
+  // August the moment it stops, moving an already-approved total.
+  const why = canApproveMonth({
+    month: '2026-08',
+    openEntryCount: 1,
+    now: at(2026, 9, 2, 10),
+  });
+  assert.match(why, /still running/);
+});
+
+test('canApproveMonth: the month-over rule is checked before the running-timer rule', () => {
+  // Both broken at once: say the month is not over, which is the actionable one.
+  const why = canApproveMonth({ month: '2026-08', openEntryCount: 1, now: at(2026, 8, 5, 10) });
+  assert.match(why, /once it is over/);
+});
+
+test('canApproveMonth: a month is approvable on the first instant of the next one', () => {
+  assert.equal(canApproveMonth({ month: '2026-08', now: at(2026, 9, 1, 0, 0) }), null);
+  // ...but not one minute earlier.
+  assert.match(canApproveMonth({ month: '2026-08', now: at(2026, 8, 31, 23, 59) }), /over/);
 });

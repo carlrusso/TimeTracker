@@ -10,8 +10,16 @@ import {
   mondayOf,
   weekDays,
   summarizeWeek,
+  monthOf,
+  canApproveMonth,
 } from './billing.js';
-import { planReassign, findOverlap, guardRange, findCovering } from './entries.js';
+import {
+  planReassign,
+  findOverlap,
+  guardRange,
+  findCovering,
+  monthsTouchedByReassign,
+} from './entries.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4321;
@@ -76,7 +84,44 @@ function overlapError({ startTime, endTime }, ignoreIds = []) {
     new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
   const when = clash.endTime == null ? `${clock(clash.startTime)}, still running` :
     `${clock(clash.startTime)}–${clock(clash.endTime)}`;
-  return `That time overlaps an existing entry: ${clash.projectName} on ${localDate(clash.startTime)} (${when}).`;
+  let msg = `That time overlaps an existing entry: ${clash.projectName} on ${localDate(clash.startTime)} (${when}).`;
+  // Say so when the entry in the way is itself locked. A month-straddling entry
+  // in an approved month can block a legitimate write in the open month next to
+  // it, and the only fix — trimming that entry — is refused too. Without this
+  // the user is left circling a dead end with no idea where the exit is.
+  const clashMonth = monthOf(clash.startTime);
+  if (stmt.getApprovedMonth.get(clashMonth)) {
+    msg += ` That entry is in ${monthName(clashMonth)}, which has been approved — unlock it in the Month view to change it.`;
+  }
+  return msg;
+}
+
+// ---- month approval guard -------------------------------------------------
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'];
+
+// "August 2026" for a YYYY-MM string, for error messages the user has to act on.
+function monthName(monthStr) {
+  const [y, m] = monthStr.split('-').map(Number);
+  return `${MONTH_NAMES[m - 1]} ${y}`;
+}
+
+// Reject a write that would change a month already sent out for invoicing.
+// Returns an error message naming the month, or null when every month is open.
+//
+// `months` is every month the write lands in — usually one, but an edit that
+// moves an entry across a month boundary, or a reassign that reshapes a
+// month-straddling entry, touches two. Both have to be open for the write to be
+// safe, since either total could move.
+// `verb` completes the sentence "so you can't ___." — pass a full phrase
+// naming what is being refused, e.g. 'delete this entry'.
+function lockError(months, verb = 'change this') {
+  const locked = [...new Set(months)].sort().filter((m) => stmt.getApprovedMonth.get(m));
+  if (locked.length === 0) return null;
+  const which = locked.map(monthName).join(' and ');
+  return `${which} ${locked.length > 1 ? 'have' : 'has'} been approved for invoicing, so ` +
+    `you can't ${verb}. Unlock ${locked.length > 1 ? 'them' : 'it'} in the Month view first.`;
 }
 
 function csvField(value) {
@@ -173,6 +218,33 @@ const stmt = {
     `SELECT project_id, start_time, end_time FROM time_entries WHERE end_time IS NOT NULL`
   ),
   allNotes: db.prepare(`SELECT project_id, date, content FROM notes`),
+  // ---- month approval ----
+  getApprovedMonth: db.prepare(
+    `SELECT month, approved_at AS approvedAt, billed_ms AS billedMs
+       FROM approved_months WHERE month = ?`
+  ),
+  listApprovedMonths: db.prepare(`SELECT month FROM approved_months ORDER BY month`),
+  // Idempotent: approving an already-approved month is a no-op, not a primary
+  // key violation (which the error handler would turn into a 500).
+  approveMonth: db.prepare(
+    `INSERT INTO approved_months (month, approved_at, billed_ms) VALUES (?, ?, ?)
+     ON CONFLICT(month) DO NOTHING`
+  ),
+  unapproveMonth: db.prepare(`DELETE FROM approved_months WHERE month = ?`),
+  // Counted over a range rather than read off stmt.activeEntry: that statement
+  // is LIMIT 1 ordered by start_time DESC, so an orphaned open row inside the
+  // month being approved would be invisible behind a newer one somewhere else.
+  // stopAllOpen is deliberately plural — nothing guarantees a single open entry.
+  openEntriesInRange: db.prepare(
+    `SELECT COUNT(*) AS n FROM time_entries
+      WHERE end_time IS NULL AND start_time >= ? AND start_time < ?`
+  ),
+  noteContent: db.prepare(`SELECT content FROM notes WHERE project_id = ? AND date = ?`),
+  // Months in which a project still holds data — for the purge guard.
+  projectEntryStarts: db.prepare(
+    `SELECT start_time AS startTime FROM time_entries WHERE project_id = ?`
+  ),
+  projectNoteDates: db.prepare(`SELECT date FROM notes WHERE project_id = ?`),
 };
 
 // ---- API ------------------------------------------------------------------
@@ -193,9 +265,14 @@ app.get('/api/state', (req, res) => {
     notesByProject.set(row.projectId, row.content);
   }
 
+  // Whether this day sits in an approved month, so the Track view can show why
+  // its controls are inert instead of just presenting dead buttons.
+  const approved = stmt.getApprovedMonth.get(date.slice(0, 7));
+
   res.json({
     date,
     today: date === localDate(Date.now()),
+    locked: approved ? { month: date.slice(0, 7), at: approved.approvedAt } : null,
     activeEntry: stmt.activeEntry.get() ?? null,
     projects: projects.map((p) => ({
       id: p.id,
@@ -259,7 +336,18 @@ app.post('/api/projects/:id/restore', (req, res) => {
 
 // Hard delete: permanently remove a project and all its entries + notes.
 app.delete('/api/projects/:id/purge', (req, res) => {
-  stmt.hardDeleteProject.run(Number(req.params.id));
+  const id = Number(req.params.id);
+  // ON DELETE CASCADE takes every entry and note this project ever had, in every
+  // month at once — the single most destructive thing the app can do. Refuse
+  // while any of it belongs to a month that has already been invoiced.
+  const months = [
+    ...stmt.projectEntryStarts.all(id).map((e) => monthOf(e.startTime)),
+    ...stmt.projectNoteDates.all(id).map((n) => n.date.slice(0, 7)),
+  ];
+  const locked = lockError(months, 'delete this project');
+  if (locked) return res.status(409).json({ error: locked });
+
+  stmt.hardDeleteProject.run(id);
   res.json({ ok: true });
 });
 
@@ -286,6 +374,9 @@ app.post('/api/projects/:id/entries', (req, res) => {
   if (endTime <= startTime) {
     return res.status(400).json({ error: 'End time must be after start time.' });
   }
+  const locked = lockError([monthOf(startTime)], 'add time to it');
+  if (locked) return res.status(409).json({ error: locked });
+
   const clash = overlapError({ startTime, endTime });
   if (clash) return res.status(409).json({ error: clash });
 
@@ -296,7 +387,8 @@ app.post('/api/projects/:id/entries', (req, res) => {
 // Edit a time entry. A null/omitted endTime keeps the entry running.
 app.put('/api/entries/:id', (req, res) => {
   const id = Number(req.params.id);
-  if (!stmt.getEntry.get(id)) return res.status(404).json({ error: 'Entry not found.' });
+  const existing = stmt.getEntry.get(id);
+  if (!existing) return res.status(404).json({ error: 'Entry not found.' });
 
   const startTime = Number(req.body?.startTime);
   if (!Number.isFinite(startTime)) {
@@ -310,6 +402,24 @@ app.put('/api/entries/:id', (req, res) => {
       return res.status(400).json({ error: 'End time must be after start time.' });
     }
   }
+  // Both ends of the move have to be open: the month this entry is billed to
+  // now, and the month it would be billed to afterwards. Naming them separately
+  // matters — moving time OUT of an approved month and INTO one are different
+  // mistakes, and one generic message for both reads like a bug.
+  //
+  // Only the start time is consulted, on either side, because an entry bills
+  // wholly to the month it starts in. Stretching an entry's END forward into a
+  // later month adds that time to the earlier month's total, not the later
+  // one's — so a locked following month is correctly no obstacle.
+  const wasIn = monthOf(existing.startTime);
+  const goesTo = monthOf(startTime);
+  const locked =
+    wasIn === goesTo
+      ? lockError([wasIn], 'change this entry')
+      : lockError([wasIn], 'move this entry out of it') ??
+        lockError([goesTo], 'move this entry into it');
+  if (locked) return res.status(409).json({ error: locked });
+
   // Guard the stretch this write actually claims. A running entry is NOT exempt:
   // it has already covered [startTime, now), so back-dating a timer across the
   // morning's entries double-counts that time just as surely as a completed
@@ -325,7 +435,17 @@ app.put('/api/entries/:id', (req, res) => {
 
 // Delete a time entry.
 app.delete('/api/entries/:id', (req, res) => {
-  stmt.deleteEntry.run(Number(req.params.id));
+  const id = Number(req.params.id);
+  const entry = stmt.getEntry.get(id);
+  // Deliberately idempotent: a row that is already gone is a success, not a 404.
+  // The lookup exists only to find the month to check — a double-click, or an
+  // entry a reassign removed in another tab, must not start erroring.
+  if (!entry) return res.json({ ok: true });
+
+  const locked = lockError([monthOf(entry.startTime)], 'delete this entry');
+  if (locked) return res.status(409).json({ error: locked });
+
+  stmt.deleteEntry.run(id);
   res.json({ ok: true });
 });
 
@@ -344,12 +464,25 @@ app.post('/api/entries/:id/reassign', (req, res) => {
     return res.status(404).json({ error: 'Target project not found.' });
   }
 
+  // Checked in two phases. The entry's own month first, before planReassign
+  // runs: planReassign throws its own 400s (e.g. "already assigned to this
+  // project"), which would otherwise mask the lock with a message that sends
+  // the user off fixing the wrong thing.
+  const locked = lockError([monthOf(entry.startTime)], 'reassign this time');
+  if (locked) return res.status(409).json({ error: locked });
+
   let plan;
   try {
     plan = planReassign(entry, { projectId, from: req.body?.from, to: req.body?.to });
   } catch (err) {
     return res.status(400).json({ error: err.message });
   }
+
+  // Then the months the plan actually writes into. A partial reassign reshapes
+  // the original row, and the reshaped start can land in a different month than
+  // the entry started in — see monthsTouchedByReassign in entries.js.
+  const lockedByPlan = lockError(monthsTouchedByReassign(entry, plan), 'reassign this time');
+  if (lockedByPlan) return res.status(409).json({ error: lockedByPlan });
 
   const apply = db.transaction(() => {
     if (plan.moveWhole) {
@@ -412,6 +545,18 @@ app.put('/api/projects/:id/note', (req, res) => {
   const date = req.body?.date;
   if (!isValidDate(date)) return res.status(400).json({ error: 'Valid date required.' });
   const content = String(req.body?.content ?? '');
+
+  // A write that changes nothing is allowed through even on an approved month.
+  // The unload beacon fires for every project with a pending note timer —
+  // including ones where the text was typed and then undone — and a 409 there
+  // is invisible to the client, so this removes the common spurious rejection
+  // without letting any actual edit past.
+  const stored = stmt.noteContent.get(projectId, date)?.content ?? '';
+  if (content === stored) return res.json({ ok: true });
+
+  const locked = lockError([date.slice(0, 7)], 'change this note');
+  if (locked) return res.status(409).json({ error: locked });
+
   stmt.upsertNote.run(projectId, date, content, Date.now());
   res.json({ ok: true });
 });
@@ -434,11 +579,64 @@ function monthlyBilling(monthStr) {
   });
 }
 
+// The approval state of a month, as the Month view needs it. `drifted` compares
+// the total frozen at approval against what the same month bills now: if they
+// disagree, something changed an approved month and the badge says so rather
+// than letting a silently different number go out on the next invoice.
+function approvalState(month, billedNow) {
+  const row = stmt.getApprovedMonth.get(month);
+  if (!row) return null;
+  return {
+    at: row.approvedAt,
+    billedMs: row.billedMs,
+    drifted: row.billedMs !== billedNow,
+  };
+}
+
 app.get('/api/summary/month', (req, res) => {
   const month = isValidMonth(req.query.month)
     ? req.query.month
     : localDate(Date.now()).slice(0, 7);
-  res.json({ month, today: localDate(Date.now()), ...monthlyBilling(month) });
+  const billing = monthlyBilling(month);
+  res.json({
+    month,
+    today: localDate(Date.now()),
+    ...billing,
+    approved: approvalState(month, billing.grandBilledMs),
+    canApprove: canApproveMonth({
+      month,
+      openEntryCount: stmt.openEntriesInRange.get(...monthRange(month)).n,
+    }),
+  });
+});
+
+// ---- month approval --------------------------------------------------------
+
+// Approve (lock) a month once it has been invoiced. Freezes the total alongside
+// the flag so drift can be detected later.
+app.post('/api/months/:month/approve', (req, res) => {
+  const month = req.params.month;
+  if (!isValidMonth(month)) return res.status(400).json({ error: 'Valid month required.' });
+
+  const [startMs, endMs] = monthRange(month);
+  const why = canApproveMonth({
+    month,
+    openEntryCount: stmt.openEntriesInRange.get(startMs, endMs).n,
+  });
+  if (why) return res.status(409).json({ error: why });
+
+  const billedMs = monthlyBilling(month).grandBilledMs;
+  stmt.approveMonth.run(month, Date.now(), billedMs);
+  res.json({ ok: true, approved: approvalState(month, billedMs) });
+});
+
+// Unlock a month so it can be corrected. Idempotent: unlocking a month that was
+// never approved is a success, so a double-click can't produce an error.
+app.delete('/api/months/:month/approve', (req, res) => {
+  const month = req.params.month;
+  if (!isValidMonth(month)) return res.status(400).json({ error: 'Valid month required.' });
+  stmt.unapproveMonth.run(month);
+  res.json({ ok: true, approved: null });
 });
 
 // ---- weekly summary -------------------------------------------------------

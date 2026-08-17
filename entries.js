@@ -4,6 +4,8 @@
 // the middle of an entry without losing or duplicating a millisecond — is unit
 // tested in isolation (see entries.test.js).
 
+import { monthOf } from './billing.js';
+
 // Work out the database writes needed to reassign the range [from, to) of an
 // entry to another project. Omit from/to to move the whole entry.
 //
@@ -118,6 +120,27 @@ export function planReassign(entry, { projectId, from, to } = {}) {
   }
 
   return plan;
+}
+
+// Every month a reassign writes into, as a sorted array of "YYYY-MM" strings.
+// Used to refuse a reassign that would touch an approved month.
+//
+// This is NOT just the entry's own month, and that is the whole reason the
+// function exists. An entry is billed to the month it started in, but a partial
+// reassign RESHAPES the original row — and a reshaped start time can land in a
+// different month than the original one did.
+//
+// Concretely, with an entry running Jul 31 23:00 -> Aug 1 02:00 (billed wholly
+// to July), moving its leading slice away leaves updateOriginal.startTime at
+// Aug 1 00:30: the original row migrates out of July and onto August's invoice.
+// A middle split puts insertRemainder there too. Collapsing this back to
+// monthOf(entry.startTime) reopens exactly that hole.
+export function monthsTouchedByReassign(entry, plan) {
+  const months = new Set([monthOf(entry.startTime)]);
+  for (const write of [plan.updateOriginal, plan.insertRemainder, plan.insertMoved]) {
+    if (write) months.add(monthOf(write.startTime));
+  }
+  return [...months].sort();
 }
 
 // ---- overlap detection ----------------------------------------------------
