@@ -113,7 +113,7 @@ let selectedMonth = todayStr().slice(0, 7); // YYYY-MM shown in the billing view
 let currentView = 'tracker';
 let state = { date: selectedDate, today: true, activeEntry: null, projects: [], entries: [] };
 let summary = null; // last loaded summary payload (for export range)
-const pendingNoteTimers = new Map(); // projectId -> timeout handle
+const pendingNoteTimers = new Map(); // projectId -> { timer, date }
 let modalProjectId = null; // project whose entries are open in the editor
 
 // ---- view switching -------------------------------------------------------
@@ -213,6 +213,16 @@ function render() {
   $('#empty').hidden = state.projects.length > 0;
   $('#dayTotal').textContent = trackTime(dayTotalMs());
 
+  // Say why this day's controls are inert. Greyed-out buttons with no
+  // explanation read as a bug rather than as a deliberate lock.
+  const banner = $('#dayLockBanner');
+  banner.hidden = !state.locked;
+  if (state.locked) {
+    banner.textContent =
+      `🔒 ${monthLabel(state.locked.month)} was approved on ${stampLabel(state.locked.at)}. ` +
+      `Its time and notes are read-only — unlock it in the 📅 Month view to make changes.`;
+  }
+
   for (const p of state.projects) {
     const isActive = state.activeEntry && state.activeEntry.projectId === p.id;
     const card = document.createElement('div');
@@ -241,16 +251,30 @@ function render() {
       </div>`;
 
     card.querySelector('.project-name').textContent = p.name;
-    card.querySelector('textarea').value = p.note;
+    const ta = card.querySelector('textarea');
+    ta.value = p.note;
+    // On an approved day the note is read-only. Disabling it also stops any
+    // note timer being scheduled, so the unload beacon — which cannot see a
+    // rejection — never has a doomed write to send.
+    if (state.locked) {
+      ta.readOnly = true;
+      ta.title = 'This month has been approved — unlock it in the Month view to edit.';
+    }
 
     if (state.today) {
       card.querySelector('.toggle').addEventListener('click', () => toggle(p.id, isActive));
     }
     card.querySelector('.edit-btn').addEventListener('click', () => openEntryModal(p));
 
-    const ta = card.querySelector('textarea');
-    ta.addEventListener('input', () => scheduleNoteSave(p.id, ta));
-    ta.addEventListener('blur', () => saveNote(p.id, ta.value));
+    if (!state.locked) {
+      ta.addEventListener('input', () => scheduleNoteSave(p.id, ta));
+      ta.addEventListener('blur', () => {
+        const date = pendingNoteTimers.get(p.id)?.date ?? selectedDate;
+        saveNote(p.id, ta.value, null, date).catch((err) =>
+          console.error('Note save failed:', err)
+        );
+      });
+    }
 
     wrap.appendChild(card);
   }
@@ -462,8 +486,12 @@ function updateTimeline() {
 }
 
 async function toggle(projectId, isActive) {
-  if (isActive) await api('POST', '/api/stop');
-  else await api('POST', `/api/projects/${projectId}/start`);
+  try {
+    if (isActive) await api('POST', '/api/stop');
+    else await api('POST', `/api/projects/${projectId}/start`);
+  } catch (err) {
+    return alert(err.message);
+  }
   await load();
 }
 
@@ -573,7 +601,11 @@ async function restoreProject(p) {
 
 async function purgeProject(p) {
   if (!confirm(`Permanently delete "${p.name}" and all of its time entries and notes? This cannot be undone.`)) return;
-  await api('DELETE', `/api/projects/${p.id}/purge`);
+  try {
+    await api('DELETE', `/api/projects/${p.id}/purge`);
+  } catch (err) {
+    return alert(err.message);
+  }
   await loadManage();
 }
 
@@ -690,8 +722,61 @@ function addMonths(month, n) {
 async function loadMonth() {
   const data = await api('GET', `/api/summary/month?month=${selectedMonth}`);
   $('#monthLabel').textContent = monthLabel(data.month);
+  renderApproval(data);
   renderMonth(data);
   renderMonthDetail(data.detail);
+}
+
+// "3 Aug 2026" — for saying when a month was signed off.
+function stampLabel(ms) {
+  const d = new Date(ms);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+// The approve/unlock control and its explanation. Three states: approved (offer
+// the unlock), approvable (offer the lock), and not yet approvable — where the
+// reason is shown rather than a dead button, since "the month isn't over" is
+// something the user can only wait out.
+function renderApproval(data) {
+  const approveBtn = $('#approveMonthBtn');
+  const unlockBtn = $('#unlockMonthBtn');
+  const note = $('#approvalNote');
+  const tag = $('#monthLockTag');
+
+  const approved = data.approved;
+  tag.hidden = !approved;
+  approveBtn.hidden = !!approved || !!data.canApprove;
+  unlockBtn.hidden = !approved;
+
+  if (approved) {
+    note.textContent = approved.drifted
+      ? `⚠ Approved ${stampLabel(approved.at)} at ${formatHM(approved.billedMs)}, but this month now bills ${formatHM(data.grandBilledMs)}. Something changed after approval.`
+      : `Approved ${stampLabel(approved.at)} — entries and notes in this month are read-only.`;
+    note.classList.toggle('warn', !!approved.drifted);
+  } else {
+    note.textContent = data.canApprove ?? '';
+    note.classList.remove('warn');
+  }
+}
+
+async function approveMonth() {
+  if (!confirm(`Approve ${monthLabel(selectedMonth)}?\n\nIts entries and notes become read-only. You can unlock it again at any time.`)) return;
+  try {
+    await api('POST', `/api/months/${selectedMonth}/approve`);
+  } catch (err) {
+    return alert(err.message);
+  }
+  await loadMonth();
+}
+
+async function unlockMonth() {
+  if (!confirm(`Unlock ${monthLabel(selectedMonth)}?\n\nIts entries and notes become editable again — take care if it has already been invoiced.`)) return;
+  try {
+    await api('DELETE', `/api/months/${selectedMonth}/approve`);
+  } catch (err) {
+    return alert(err.message);
+  }
+  await loadMonth();
 }
 
 // "Mon, Jun 19" for a YYYY-MM-DD string.
@@ -790,6 +875,11 @@ async function openEntryModal(project) {
   $('#entryModalTitle').textContent = `${project.name} — ${selectedDate}`;
   $('#newStart').value = '';
   $('#newEnd').value = '';
+  // Cancel any pending auto-hide from a previous modal session. It would
+  // otherwise fire mid-session and wipe whatever is on the status line —
+  // including renderEntries()'s explanation of why an approved month's
+  // controls are disabled, leaving them greyed out for no stated reason.
+  clearTimeout(showEntryStatus.timer);
   $('#entryStatus').hidden = true;
   $('#entryModal').hidden = false;
   await renderEntries();
@@ -809,6 +899,21 @@ async function renderEntries() {
   list.innerHTML = '';
   $('#entryEmpty').hidden = entries.length > 0;
 
+  // Every edit control in this modal writes into the day being viewed, so an
+  // approved month disables the lot. The server refuses these regardless; this
+  // is the affordance, and the status line says why.
+  const locked = !!state.locked;
+  $('#addEntryBtn').disabled = locked;
+  $('#newStart').disabled = locked;
+  $('#newEnd').disabled = locked;
+  const status = $('#entryStatus');
+  status.classList.toggle('warn', locked);
+  if (locked) {
+    status.textContent =
+      `🔒 ${monthLabel(state.locked.month)} has been approved — unlock it in the Month view to edit.`;
+    status.hidden = false;
+  }
+
   for (const e of entries) {
     const running = e.endTime == null;
     const row = document.createElement('div');
@@ -827,8 +932,12 @@ async function renderEntries() {
       <button class="entry-reassign-btn" title="Move this time to another project">↗</button>
       <button class="entry-del" title="Delete entry">🗑</button>`;
 
-    row.querySelector('.entry-save').addEventListener('click', () => saveEntry(e, row, running));
-    row.querySelector('.entry-del').addEventListener('click', () => deleteEntry(e.id));
+    if (locked) {
+      for (const el of row.querySelectorAll('button, input')) el.disabled = true;
+    } else {
+      row.querySelector('.entry-save').addEventListener('click', () => saveEntry(e, row, running));
+      row.querySelector('.entry-del').addEventListener('click', () => deleteEntry(e.id));
+    }
 
     // The reassign panel lives in a wrapper under the row so it can span the
     // full modal width instead of squeezing into the row's grid.
@@ -960,6 +1069,7 @@ async function reassignEntry(entry, running, select, fromInput, toInput) {
 function showEntryStatus(text) {
   const el = $('#entryStatus');
   el.textContent = text;
+  el.classList.remove('warn'); // this line reports a save, not a lock
   el.hidden = false;
   clearTimeout(showEntryStatus.timer);
   showEntryStatus.timer = setTimeout(() => {
@@ -1003,7 +1113,11 @@ async function saveEntry(entry, row, running) {
 
 async function deleteEntry(id) {
   if (!confirm('Delete this time entry?')) return;
-  await api('DELETE', `/api/entries/${id}`);
+  try {
+    await api('DELETE', `/api/entries/${id}`);
+  } catch (err) {
+    return alert(err.message);
+  }
   await renderEntries();
   await load();
 }
@@ -1037,20 +1151,29 @@ async function addEntry() {
 
 // ---- notes (debounced autosave) ------------------------------------------
 
+// The day a note belongs to is captured when it is typed, never read at save
+// time. load() flushes pending notes, and shiftDate() has already moved
+// selectedDate on by the time it runs — so a note typed just before pressing ›
+// would otherwise be written onto the day being navigated to.
 function scheduleNoteSave(projectId, textarea) {
-  clearTimeout(pendingNoteTimers.get(projectId));
-  pendingNoteTimers.set(
-    projectId,
-    setTimeout(() => saveNote(projectId, textarea.value, textarea), 700)
-  );
+  const date = selectedDate;
+  clearTimeout(pendingNoteTimers.get(projectId)?.timer);
+  pendingNoteTimers.set(projectId, {
+    date,
+    timer: setTimeout(() => saveNote(projectId, textarea.value, textarea, date), 700),
+  });
 }
 
-async function saveNote(projectId, content, textarea) {
-  clearTimeout(pendingNoteTimers.get(projectId));
+async function saveNote(projectId, content, textarea, date = selectedDate) {
+  clearTimeout(pendingNoteTimers.get(projectId)?.timer);
   pendingNoteTimers.delete(projectId);
-  const proj = state.projects.find((p) => p.id === projectId);
-  if (proj) proj.note = content;
-  await api('PUT', `/api/projects/${projectId}/note`, { date: selectedDate, content });
+  // Only touch the in-memory day snapshot when it is the day being saved; a
+  // flush of yesterday's note must not rewrite what's on screen today.
+  if (date === selectedDate) {
+    const proj = state.projects.find((p) => p.id === projectId);
+    if (proj) proj.note = content;
+  }
+  await api('PUT', `/api/projects/${projectId}/note`, { date, content });
   if (textarea) {
     const tag = textarea.parentElement.querySelector('.saved-tag');
     tag.classList.add('show');
@@ -1059,10 +1182,16 @@ async function saveNote(projectId, content, textarea) {
 }
 
 async function flushNotes() {
-  const ids = [...pendingNoteTimers.keys()];
-  for (const id of ids) {
+  for (const [id, { date }] of [...pendingNoteTimers]) {
     const ta = document.querySelector(`.project[data-id="${id}"] textarea`);
-    if (ta) await saveNote(id, ta.value);
+    if (!ta) continue;
+    // load() awaits this, so a rejected note save must never propagate — it
+    // would abort the day change and leave the view stuck on the old day.
+    try {
+      await saveNote(id, ta.value, null, date);
+    } catch (err) {
+      console.error('Note save failed:', err);
+    }
   }
 }
 
@@ -1124,6 +1253,9 @@ $('#exportWeekBtn').addEventListener('click', () => {
 });
 $('#exportAllBtn').addEventListener('click', () => exportCsv());
 
+$('#approveMonthBtn').addEventListener('click', approveMonth);
+$('#unlockMonthBtn').addEventListener('click', unlockMonth);
+
 $('#prevMonth').addEventListener('click', () => {
   selectedMonth = addMonths(selectedMonth, -1);
   loadMonth();
@@ -1156,12 +1288,12 @@ document.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('beforeunload', () => {
-  for (const id of pendingNoteTimers.keys()) {
+  for (const [id, { date }] of pendingNoteTimers) {
     const ta = document.querySelector(`.project[data-id="${id}"] textarea`);
     if (ta) {
       navigator.sendBeacon(
         `/api/projects/${id}/note`,
-        new Blob([JSON.stringify({ date: selectedDate, content: ta.value })], {
+        new Blob([JSON.stringify({ date, content: ta.value })], {
           type: 'application/json',
         })
       );

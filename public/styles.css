@@ -697,3 +697,61 @@ table.detail tbody tr.day-start:first-child th { border-top: none; }
   color: var(--muted);
 }
 .entry-empty { color: var(--muted); font-size: 14px; margin: 4px 0 0; }
+
+/* ---- month approval lock ---- */
+
+/* No generic disabled style existed, so a disabled control kept full accent
+   colour and a pointer cursor — it looked clickable and simply did nothing. */
+button:disabled,
+input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Amber rather than the red used for destructive actions or the green used for
+   a running timer: an approved month is a settled state, not an error. */
+.lock-tag {
+  font-size: 11px;
+  color: #e0a33e;
+  background: rgba(224, 163, 62, 0.14);
+  border: 1px solid rgba(224, 163, 62, 0.35);
+  padding: 1px 7px;
+  border-radius: 6px;
+  margin-left: 8px;
+  white-space: nowrap;
+}
+
+.lock-banner {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  font-size: 13px;
+  color: #e0a33e;
+  background: rgba(224, 163, 62, 0.1);
+  border: 1px solid rgba(224, 163, 62, 0.3);
+  border-radius: var(--radius);
+}
+
+.month-approval {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 4px;
+  flex-wrap: wrap;
+}
+.month-approval .hint { margin: 0; }
+.month-approval .hint.warn { color: #e0a33e; }
+
+.unlock-btn {
+  background: transparent;
+  color: #e0a33e;
+  border: 1px solid #e0a33e;
+}
+.unlock-btn:hover:not(:disabled) { background: #e0a33e; color: #1a1d24; }
+
+/* The entry-status line is green because it normally reports a save. A lock
+   notice is not a success, so it takes the same amber as the rest of these. */
+.entry-status.warn { color: #e0a33e; }
+
+/* The hidden attribute must beat the flex/display rules above. */
+.lock-banner[hidden],
+.month-approval[hidden] { display: none; }

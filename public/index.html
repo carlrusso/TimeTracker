@@ -44,6 +44,7 @@
   <main>
     <!-- Daily tracking -->
     <section id="trackerView">
+      <p id="dayLockBanner" class="lock-banner" hidden></p>
       <div id="projects" class="projects"></div>
       <p id="empty" class="empty" hidden>No projects yet. Add one from <strong>⚙ Manage</strong>.</p>
 
@@ -79,6 +80,7 @@
       <div class="view-head">
         <button id="prevMonth" class="ghost" title="Previous month">‹</button>
         <h2 id="monthLabel">Month</h2>
+        <span id="monthLockTag" class="lock-tag" hidden>🔒 approved</span>
         <button id="nextMonth" class="ghost" title="Next month">›</button>
         <button id="thisMonthBtn" class="ghost">This month</button>
         <span class="spacer"></span>
@@ -86,8 +88,14 @@
         <button id="exportMonthBtn" class="ghost">⤓ Summary only</button>
         <button id="exportMonthDetailBtn" class="ghost">⤓ Detail only</button>
       </div>
+      <div class="month-approval">
+        <button id="approveMonthBtn" hidden>🔒 Approve month</button>
+        <button id="unlockMonthBtn" class="unlock-btn" hidden>🔓 Unlock month</button>
+        <span id="approvalNote" class="hint"></span>
+      </div>
       <p class="hint">Hours are billed as each day's tracked time rounded to the nearest quarter
-        hour (¼ hr), then summed per project.</p>
+        hour (¼ hr), then summed per project. Approving a month freezes its hours against
+        accidental edits — not its project names.</p>
       <div id="monthTable" class="summary-wrap"></div>
       <h3 class="section-label">Daily detail</h3>
       <div id="monthDetail" class="summary-wrap"></div>
