@@ -670,6 +670,11 @@ async function openEntryModal(project) {
   $('#entryModalTitle').textContent = `${project.name} — ${selectedDate}`;
   $('#newStart').value = '';
   $('#newEnd').value = '';
+  // Cancel any pending auto-hide from a previous modal session. It would
+  // otherwise fire mid-session and wipe whatever is on the status line —
+  // including renderEntries()'s explanation of why an approved month's
+  // controls are disabled, leaving them greyed out for no stated reason.
+  clearTimeout(showEntryStatus.timer);
   $('#entryStatus').hidden = true;
   $('#entryModal').hidden = false;
   await renderEntries();

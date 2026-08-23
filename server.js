@@ -50,8 +50,12 @@ function isValidDate(s) {
   return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 }
 
+// Month numbers are checked, not just counted: a bare \d{2} accepts '2026-00'
+// and '2025-13', which monthRange() happily resolves to a real adjacent month.
+// Approving one used to succeed and store a row under a key monthOf() can never
+// produce — a lock that reported success while protecting nothing.
 function isValidMonth(s) {
-  return typeof s === 'string' && /^\d{4}-\d{2}$/.test(s);
+  return typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
 }
 
 
