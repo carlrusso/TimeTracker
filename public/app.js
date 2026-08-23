@@ -113,8 +113,6 @@ let selectedMonth = todayStr().slice(0, 7); // YYYY-MM shown in the billing view
 let currentView = 'tracker';
 let state = { date: selectedDate, today: true, activeEntry: null, projects: [], entries: [] };
 let summary = null; // last loaded summary payload (for export range)
-let month = null; // last loaded month payload, kept so the approval row can
-                  // re-render after approve/unlock without refetching
 const pendingNoteTimers = new Map(); // projectId -> { timer, date }
 let modalProjectId = null; // project whose entries are open in the editor
 
@@ -722,11 +720,11 @@ function addMonths(month, n) {
 }
 
 async function loadMonth() {
-  month = await api('GET', `/api/summary/month?month=${selectedMonth}`);
-  $('#monthLabel').textContent = monthLabel(month.month);
-  renderApproval(month);
-  renderMonth(month);
-  renderMonthDetail(month.detail);
+  const data = await api('GET', `/api/summary/month?month=${selectedMonth}`);
+  $('#monthLabel').textContent = monthLabel(data.month);
+  renderApproval(data);
+  renderMonth(data);
+  renderMonthDetail(data.detail);
 }
 
 // "3 Aug 2026" — for saying when a month was signed off.

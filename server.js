@@ -240,7 +240,6 @@ const stmt = {
     `SELECT month, approved_at AS approvedAt, billed_ms AS billedMs
        FROM approved_months WHERE month = ?`
   ),
-  listApprovedMonths: db.prepare(`SELECT month FROM approved_months ORDER BY month`),
   // Idempotent: approving an already-approved month is a no-op, not a primary
   // key violation (which the error handler would turn into a 500).
   approveMonth: db.prepare(
