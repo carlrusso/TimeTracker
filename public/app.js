@@ -11,6 +11,7 @@ import {
   resolveEntryEdit,
   isOvernight,
 } from './summary.js';
+import { buildDayTimeline, GAP_LABEL_MIN_MS } from './timeline.js';
 
 // ---- tiny helpers ---------------------------------------------------------
 
@@ -110,7 +111,7 @@ let selectedDate = todayStr();
 let selectedWeek = todayStr(); // any date within the week shown in the summary
 let selectedMonth = todayStr().slice(0, 7); // YYYY-MM shown in the billing view
 let currentView = 'tracker';
-let state = { date: selectedDate, today: true, activeEntry: null, projects: [] };
+let state = { date: selectedDate, today: true, activeEntry: null, projects: [], entries: [] };
 let summary = null; // last loaded summary payload (for export range)
 let month = null; // last loaded month payload, kept so the approval row can
                   // re-render after approve/unlock without refetching
@@ -182,6 +183,7 @@ function tick() {
     if (el) el.textContent = trackTime(projectLiveMs(p));
   }
   $('#dayTotal').textContent = trackTime(dayTotalMs());
+  updateTimeline();
 }
 
 // Favicon: blue clock when idle, green when a timer is running.
@@ -278,6 +280,211 @@ function render() {
 
     wrap.appendChild(card);
   }
+
+  renderTimeline();
+}
+
+// ---- day timeline ---------------------------------------------------------
+// A ribbon under the cards showing when each project was worked on and where the
+// day has holes in it. The geometry is worked out by buildDayTimeline() in
+// timeline.js; everything here is DOM.
+//
+// It deliberately ignores the "Round to ¼ hr" toggle. Rounding is a billing
+// quantization — drawing a segment at its rounded width would put it out of step
+// with the axis it sits on and with the segments beside it, so the ribbon always
+// shows real clock time and says so when the toggle is on.
+
+let timelineModel = null; // last built model, for the per-second update
+
+// [startOfDay, startOfNextDay) in epoch ms for the day on screen.
+function dayBounds() {
+  const [y, m, d] = selectedDate.split('-').map(Number);
+  return [new Date(y, m - 1, d, 0, 0, 0, 0).getTime(), new Date(y, m - 1, d + 1, 0, 0, 0, 0).getTime()];
+}
+
+function buildTimeline() {
+  const [dayStart, dayEnd] = dayBounds();
+  return buildDayTimeline({
+    entries: state.entries ?? [],
+    dayStart,
+    dayEnd,
+    now: Date.now(),
+    // Only today counts an open entry, matching the cards: the day total sums
+    // completed rows plus the live delta, and the live delta is today-only.
+    live: state.today,
+  });
+}
+
+function clockLabel(ms) {
+  return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+// Compact hour label for the axis: "9", "12p", "12a".
+function hourLabel(h) {
+  if (h === 0 || h === 24) return '12a';
+  if (h === 12) return '12p';
+  return String(h % 12 || 12);
+}
+
+// The tooltip (and screen-reader label) for one segment. Rebuilt on every tick
+// for the running one, whose duration is climbing.
+function segmentTitle(seg, name) {
+  const when = seg.running
+    ? `${clockLabel(seg.startTime)} – now`
+    : `${clockLabel(seg.startTime)} – ${clockLabel(seg.endTime)}`;
+  const extra =
+    (seg.overflowMs > 0 ? ` · runs ${formatShort(seg.overflowMs)} into the next day` : '') +
+    (seg.overlap ? ' · overlaps another entry' : '');
+  return `${name} · ${when} (${formatShort(seg.ms)})${extra}`;
+}
+
+function describeSegment(el, seg, name) {
+  el.title = segmentTitle(seg, name);
+  el.setAttribute('aria-label', el.title);
+}
+
+function renderTimeline() {
+  const host = $('#dayTimeline');
+  host.hidden = state.projects.length === 0;
+  if (host.hidden) return;
+
+  const model = buildTimeline();
+  timelineModel = model;
+
+  const byId = new Map(state.projects.map((p) => [p.id, p]));
+  const axis = $('#tlAxis');
+  const track = $('#tlTrack');
+  axis.innerHTML = '';
+  track.innerHTML = '';
+  $('#tlEmpty').hidden = !model.empty;
+
+  // Every hour on a normal working day; every second hour once the window has
+  // stretched wide enough that the labels would collide.
+  const hours = (model.windowEnd - model.windowStart) / 3600000;
+  const step = hours > 14 ? 2 : 1;
+
+  for (const t of model.ticks) {
+    if (t.hour % step !== 0) continue;
+    const label = document.createElement('span');
+    label.className = 'tl-tick' + (t.hour === 12 ? ' noon' : '');
+    label.style.left = `${t.left}%`;
+    label.textContent = hourLabel(t.hour);
+    axis.appendChild(label);
+
+    const line = document.createElement('span');
+    line.className = 'tl-line';
+    line.style.left = `${t.left}%`;
+    track.appendChild(line);
+  }
+
+  // Gaps first, so a segment always wins the pixel where they meet.
+  for (const gap of model.gaps) {
+    const el = document.createElement('span');
+    el.className = 'tl-gap';
+    el.style.left = `${gap.left}%`;
+    el.style.width = `${gap.width}%`;
+    if (gap.ms >= GAP_LABEL_MIN_MS) el.textContent = formatShort(gap.ms);
+    el.title = `Nothing tracked · ${clockLabel(gap.startTime)} – ${clockLabel(gap.endTime)} (${formatShort(gap.ms)})`;
+    track.appendChild(el);
+  }
+
+  for (const seg of model.segments) {
+    const project = byId.get(seg.projectId);
+    const name = project ? project.name : 'Unknown project';
+
+    // A <button> so the segment is focusable and reachable from the keyboard;
+    // the class strips the button chrome.
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className =
+      'tl-seg' +
+      (project?.color ? '' : ' uncolored') +
+      (seg.running ? ' running' : '') +
+      (seg.overflowMs > 0 ? ' overflow' : '') +
+      (seg.overlap ? ' overlap' : '');
+    el.dataset.id = seg.id;
+    el.style.left = `${seg.left}%`;
+    el.style.width = `${seg.width}%`;
+    if (project?.color) el.style.setProperty('--seg-color', project.color);
+
+    describeSegment(el, seg, name);
+
+    // Own element so CSS can ellipsize it independently of the ⚠/› markers.
+    const label = document.createElement('span');
+    label.className = 'tl-seg-label';
+    label.textContent = name;
+    el.appendChild(label);
+
+    if (project) el.addEventListener('click', () => openEntryModal(project));
+    track.appendChild(el);
+  }
+
+  renderTimelineSummary(model);
+}
+
+// The one-line readout beside the heading. Built from generated text only — no
+// project names — so innerHTML is safe here.
+function renderTimelineSummary(model) {
+  const el = $('#tlSummary');
+  if (model.empty) {
+    el.textContent = '';
+    return;
+  }
+
+  const parts = [
+    `Tracked ${formatShort(model.trackedMs)}`,
+    `${clockLabel(model.firstStart)} – ${
+      model.segments.some((s) => s.running) ? 'now' : clockLabel(model.lastEnd)
+    }`,
+  ];
+  if (model.gaps.length) {
+    parts.push(
+      `${model.gaps.length} gap${model.gaps.length === 1 ? '' : 's'}, ${formatShort(model.gapMs)} untracked`
+    );
+  }
+  if (model.overflowMs > 0) parts.push(`${formatShort(model.overflowMs)} past midnight`);
+  // The cards above show quarter-hour figures while the ribbon shows the clock,
+  // so say which is which rather than let the two look like a discrepancy.
+  if (roundingEnabled) parts.push('actual times');
+
+  el.textContent = parts.join(' · ');
+  if (model.hasOverlap) {
+    const warn = document.createElement('span');
+    warn.className = 'tl-warn';
+    warn.textContent = ' · ⚠ overlapping entries';
+    el.appendChild(warn);
+  }
+}
+
+// Per-second update while a timer runs. Rebuilding the whole ribbon every tick
+// would throw away hover and focus, so the common case just stretches the
+// running segment; a full re-render happens only when the shape changes — the
+// window growing past 7pm, or a gap opening up.
+function updateTimeline() {
+  if ($('#dayTimeline').hidden) return;
+  const next = buildTimeline();
+  const prev = timelineModel;
+  if (
+    !prev ||
+    prev.windowStart !== next.windowStart ||
+    prev.windowEnd !== next.windowEnd ||
+    prev.segments.length !== next.segments.length ||
+    prev.gaps.length !== next.gaps.length
+  ) {
+    return renderTimeline();
+  }
+
+  timelineModel = next;
+  const running = next.segments.find((s) => s.running);
+  if (running) {
+    const el = document.querySelector(`#tlTrack .tl-seg[data-id="${running.id}"]`);
+    if (el) {
+      el.style.width = `${running.width}%`;
+      const project = state.projects.find((p) => p.id === running.projectId);
+      describeSegment(el, running, project ? project.name : 'Unknown project');
+    }
+  }
+  renderTimelineSummary(next);
 }
 
 async function toggle(projectId, isActive) {

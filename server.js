@@ -157,6 +157,19 @@ const stmt = {
       WHERE end_time IS NOT NULL AND start_time >= ? AND start_time < ?
       GROUP BY project_id`
   ),
+  // Every entry STARTING on a given day, across all projects — the raw material
+  // for the Track view's day ribbon. Same window as trackedForDay, so the ribbon
+  // is filed by the same day-attribution rule as the total it sits under, and
+  // likewise restricted to non-archived projects: an archived project's time is
+  // already absent from the cards and the day total. A running entry (end_time
+  // NULL) is included; the client decides whether it counts (only on today).
+  entriesForDay: db.prepare(
+    `SELECT e.id, e.project_id AS projectId, e.start_time AS startTime,
+            e.end_time AS endTime
+       FROM time_entries e JOIN projects p ON p.id = e.project_id
+      WHERE p.archived = 0 AND e.start_time >= ? AND e.start_time < ?
+      ORDER BY e.start_time`
+  ),
   notesForDay: db.prepare(
     `SELECT project_id AS projectId, content FROM notes WHERE date = ?`
   ),
@@ -278,6 +291,11 @@ app.get('/api/state', (req, res) => {
     today: date === localDate(Date.now()),
     locked: approved ? { month: date.slice(0, 7), at: approved.approvedAt } : null,
     activeEntry: stmt.activeEntry.get() ?? null,
+    // Individual entries for the day ribbon. Sent alongside the per-project
+    // totals rather than from a route of their own so that every existing
+    // refresh — start, stop, edit, delete, reassign — keeps the ribbon in step
+    // with the cards without a second fetch to remember.
+    entries: stmt.entriesForDay.all(start, end),
     projects: projects.map((p) => ({
       id: p.id,
       name: p.name,

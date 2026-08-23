@@ -25,8 +25,8 @@ node --test billing.test.js   # run a single file
 ```
 
 Tests live in `*.test.js` files (currently [`billing.test.js`](billing.test.js),
-which exercises [`billing.js`](billing.js)). `npm test` exits non-zero if anything
-fails.
+which exercises [`billing.js`](billing.js), alongside `entries`, `summary` and
+`timeline`). `npm test` exits non-zero if anything fails.
 
 ### Pre-push hook
 
@@ -46,6 +46,10 @@ Bypass it in a pinch with `git push --no-verify`.
 - **Projects** — add as many named projects as you like, with optional colors.
 - **Timer** — one click to start/stop. Only one timer runs at a time; starting a
   new one stops the current. The running time updates live.
+- **Day timeline** — a ribbon under the project cards showing when each project
+  was worked on, in its own color, and where the day has untracked gaps. Click a
+  block to open that project's time entries. It always shows real clock times,
+  even when the quarter-hour rounding toggle is on.
 - **Daily notes** — each project has a note per day; it autosaves as you type.
 - **Review past days** — use the date picker (or ‹ / › arrows) to see totals and
   notes for any day.

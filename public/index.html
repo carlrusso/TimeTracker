@@ -47,6 +47,18 @@
       <p id="dayLockBanner" class="lock-banner" hidden></p>
       <div id="projects" class="projects"></div>
       <p id="empty" class="empty" hidden>No projects yet. Add one from <strong>⚙ Manage</strong>.</p>
+
+      <!-- Day ribbon: when each project was worked on, and the untracked gaps
+           in between. Filled in by renderTimeline() in app.js. -->
+      <section id="dayTimeline" class="day-timeline" hidden>
+        <div class="tl-head">
+          <h2 class="tl-title">Day timeline</h2>
+          <span id="tlSummary" class="tl-summary"></span>
+        </div>
+        <div class="tl-axis" id="tlAxis"></div>
+        <div class="tl-track" id="tlTrack"></div>
+        <p id="tlEmpty" class="tl-empty" hidden>No time logged on this day.</p>
+      </section>
     </section>
 
     <!-- Weekly summary -->
