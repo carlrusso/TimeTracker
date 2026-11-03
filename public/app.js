@@ -903,9 +903,9 @@ async function renderEntries() {
   // approved month disables the lot. The server refuses these regardless; this
   // is the affordance, and the status line says why.
   const locked = !!state.locked;
-  $('#addEntryBtn').disabled = locked;
   $('#newStart').disabled = locked;
   $('#newEnd').disabled = locked;
+  syncAddButton();
   const status = $('#entryStatus');
   status.classList.toggle('warn', locked);
   if (locked) {
@@ -935,7 +935,17 @@ async function renderEntries() {
     if (locked) {
       for (const el of row.querySelectorAll('button, input')) el.disabled = true;
     } else {
-      row.querySelector('.entry-save').addEventListener('click', () => saveEntry(e, row, running));
+      // Save is muted until a time actually differs from what is stored, so an
+      // untouched row doesn't invite a pointless (or accidental) write.
+      const saveBtn = row.querySelector('.entry-save');
+      const inputs = [...row.querySelectorAll('input[type="time"]')];
+      const original = inputs.map((el) => el.value);
+      const syncSave = () => {
+        saveBtn.disabled = inputs.every((el, i) => el.value === original[i]);
+      };
+      syncSave();
+      for (const el of inputs) el.addEventListener('input', syncSave);
+      saveBtn.addEventListener('click', () => saveEntry(e, row, running));
       row.querySelector('.entry-del').addEventListener('click', () => deleteEntry(e.id));
     }
 
@@ -949,6 +959,13 @@ async function renderEntries() {
       .addEventListener('click', () => toggleReassign(wrap, e, running));
     list.appendChild(wrap);
   }
+}
+
+// Add only lights up once there is a complete block to add. The approved-month
+// lock wins regardless of what is typed.
+function syncAddButton() {
+  $('#addEntryBtn').disabled =
+    !!state.locked || !($('#newStart').value && $('#newEnd').value);
 }
 
 // ---- reassigning time to another project ---------------------------------
@@ -991,9 +1008,12 @@ function toggleReassign(wrap, entry, running) {
 
   // Live description of what the Move button will do, so a partial move is
   // visible before it is committed.
+  const goBtn = panel.querySelector('.reassign-go');
   const updateHint = () => {
     const chosen = select.selectedOptions[0]?.value ? select.selectedOptions[0].textContent : null;
     const name = chosen ?? 'another project';
+    // Move has nowhere to go until a project is picked, so it stays muted.
+    goBtn.disabled = !chosen;
     if (running) {
       hint.textContent = chosen
         ? `Moves this running timer to ${name}; it keeps running.`
@@ -1022,9 +1042,7 @@ function toggleReassign(wrap, entry, running) {
     el?.addEventListener('input', updateHint);
   }
   panel.querySelector('.reassign-cancel').addEventListener('click', () => panel.remove());
-  panel
-    .querySelector('.reassign-go')
-    .addEventListener('click', () => reassignEntry(entry, running, select, fromInput, toInput));
+  goBtn.addEventListener('click', () => reassignEntry(entry, running, select, fromInput, toInput));
 
   wrap.appendChild(panel);
   select.focus();
@@ -1280,6 +1298,8 @@ $('#exportMonthCombinedBtn').addEventListener('click', () => {
 
 $('#entryModalClose').addEventListener('click', closeEntryModal);
 $('#addEntryBtn').addEventListener('click', addEntry);
+$('#newStart').addEventListener('input', syncAddButton);
+$('#newEnd').addEventListener('input', syncAddButton);
 $('#entryModal').addEventListener('click', (e) => {
   if (e.target.id === 'entryModal') closeEntryModal(); // click outside the dialog
 });
