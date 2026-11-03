@@ -295,6 +295,59 @@ table.summary .is-today { background: rgba(91, 156, 255, 0.08); }
 table.summary .zero { color: var(--border); }
 table.summary.month { width: auto; min-width: min(520px, 100%); }
 
+/* weekly notes: a chevron on the project row opens a row of that week's notes */
+table.summary .note-toggle,
+table.summary .note-toggle-gap {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  margin: -2px 6px 0 -4px;
+  vertical-align: middle;
+}
+table.summary .note-toggle {
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 4px;
+}
+table.summary .note-toggle::before {
+  content: '';
+  display: block;
+  width: 6px;
+  height: 6px;
+  margin: auto;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateX(-1px) rotate(-45deg);
+  transition: transform 0.12s ease;
+}
+table.summary .note-toggle[aria-expanded='true']::before { transform: translateY(-1px) rotate(45deg); }
+table.summary .note-toggle:hover { background: var(--surface-2); color: var(--text); }
+table.summary .note-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Hovering a noted day shows its note; a dot flags time logged with no note. */
+table.summary td.has-note { cursor: help; }
+table.summary td.needs-note { position: relative; }
+table.summary td.needs-note::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+table.summary tbody tr.note-row:hover { background: none; }
+table.summary tr.note-row td {
+  text-align: left;
+  white-space: normal;
+  padding: 2px 12px 12px 38px;
+}
+.week-notes { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.week-notes li { display: flex; gap: 12px; font-size: 13px; }
+.week-note-day { flex: none; width: 48px; color: var(--muted); font-weight: 550; }
+.week-note-text { white-space: pre-wrap; word-break: break-word; min-width: 0; }
+
 /* monthly daily-detail log */
 table.detail .detail-date,
 table.detail .detail-proj,

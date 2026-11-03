@@ -235,6 +235,9 @@ const stmt = {
     `SELECT project_id, start_time, end_time FROM time_entries WHERE end_time IS NOT NULL`
   ),
   allNotes: db.prepare(`SELECT project_id, date, content FROM notes`),
+  notesInRange: db.prepare(
+    `SELECT project_id, date, content FROM notes WHERE date >= ? AND date <= ?`
+  ),
   // ---- month approval ----
   getApprovedMonth: db.prepare(
     `SELECT month, approved_at AS approvedAt, billed_ms AS billedMs
@@ -677,6 +680,7 @@ app.get('/api/summary', (req, res) => {
     weekStart,
     entries: stmt.entriesInRange.all(startMs, endMs),
     active: stmt.activeEntry.get() ?? null,
+    notes: stmt.notesInRange.all(days[0], days[6]),
     names: new Map(stmt.allProjects.all().map((p) => [p.id, p.name])),
     activeIds: new Set(stmt.listProjects.all().map((p) => p.id)),
     now: Date.now(),

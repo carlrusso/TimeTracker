@@ -358,6 +358,32 @@ test('summarizeWeek: bills the running timer using now', () => {
   assert.equal(hours(out.projects[0].total), 1.25);
 });
 
+test('summarizeWeek: files each note under its project and weekday', () => {
+  const ws = mondayOf('2026-03-11');
+  const days = weekDays(ws);
+  const out = summarizeWeek({
+    weekStart: ws,
+    entries: [{ projectId: 1, ...startOn(days[0], 9, 0, 180) }],
+    notes: [
+      { project_id: 1, date: days[0], content: 'refactor workflow' },
+      { project_id: 1, date: days[3], content: '' }, // cleared note
+      { project_id: 1, date: '2026-03-01', content: 'last week' }, // outside
+      { project_id: 3, date: days[1], content: 'unlisted project' }, // archived
+    ],
+    names: new Map([[1, 'Acme'], [2, 'Beta'], [3, 'Gone']]),
+    activeIds: new Set([1, 2]),
+  });
+
+  const byName = Object.fromEntries(out.projects.map((p) => [p.name, p]));
+  assert.deepEqual(byName.Acme.notes, ['refactor workflow', '', '', '', '', '', '']);
+  assert.deepEqual(byName.Beta.notes, ['', '', '', '', '', '', '']);
+  // A note alone lists an archived project with no time that week.
+  assert.equal(byName.Gone.archived, true);
+  assert.deepEqual(byName.Gone.daily, [0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(byName.Gone.notes, ['', 'unlisted project', '', '', '', '', '']);
+  assert.equal(out.grandTotal, 3 * 60 * MIN);
+});
+
 test('summarizeWeek: entries outside the week are ignored', () => {
   const ws = mondayOf('2026-03-11');
   const out = summarizeWeek({
