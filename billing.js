@@ -165,6 +165,13 @@ export function mondayOf(dateStr) {
   return addDays(dateStr, -dow);
 }
 
+// Every YYYY-MM-DD date from `from` to `to`, inclusive; [] when from > to.
+export function daysBetween(from, to) {
+  const days = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) days.push(d);
+  return days;
+}
+
 // The seven YYYY-MM-DD dates (Mon..Sun) of the week starting at weekStart.
 export function weekDays(weekStart) {
   return Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
@@ -208,8 +215,17 @@ export function rollupWeek(dailyByProject, { rounding = true } = {}) {
 // Each project also carries `notes`, a 7-slot array of that day's note ('' when
 // none). A note alone lists its project, as it does in the Month view's daily
 // detail, so an archived project with a note but no time that week still shows.
-export function summarizeWeek({
-  weekStart,
+export function summarizeWeek({ weekStart, ...rest }) {
+  const { days, ...summary } = summarizeDays({ days: weekDays(weekStart), ...rest });
+  return { weekStart, weekEnd: days[6], days, ...summary };
+}
+
+// The same per-project, per-day grid for any run of consecutive days — the
+// client report's "Friday to Thursday" ranges as well as Monday-to-Sunday weeks.
+// `days` is the list of YYYY-MM-DD dates to cover; entries and notes outside it
+// are ignored. Returns { days, projects, dailyTotals, grandTotal }.
+export function summarizeDays({
+  days,
   entries = [],
   active = null,
   notes = [],
@@ -218,25 +234,27 @@ export function summarizeWeek({
   now = Date.now(),
   rounding = true,
 }) {
-  const days = weekDays(weekStart);
+  const dayCount = days.length;
+  const zeros = () => new Array(dayCount).fill(0);
+  const blanks = () => new Array(dayCount).fill('');
   const dayIndex = new Map(days.map((d, i) => [d, i]));
 
-  const dailyByPid = new Map(); // pid -> ms[7]
+  const dailyByPid = new Map(); // pid -> ms[dayCount]
   const bump = (pid, ms, dateStr) => {
     const i = dayIndex.get(dateStr);
-    if (i === undefined) return; // outside this week
-    if (!dailyByPid.has(pid)) dailyByPid.set(pid, [0, 0, 0, 0, 0, 0, 0]);
+    if (i === undefined) return; // outside the range
+    if (!dailyByPid.has(pid)) dailyByPid.set(pid, zeros());
     dailyByPid.get(pid)[i] += ms;
   };
 
   for (const e of entries) bump(e.projectId, e.endTime - e.startTime, localDate(e.startTime));
   if (active) bump(active.projectId, now - active.startTime, localDate(active.startTime));
 
-  const notesByPid = new Map(); // pid -> string[7]
+  const notesByPid = new Map(); // pid -> string[dayCount]
   for (const n of notes) {
     const i = dayIndex.get(n.date);
     if (i === undefined || !n.content) continue;
-    if (!notesByPid.has(n.project_id)) notesByPid.set(n.project_id, ['', '', '', '', '', '', '']);
+    if (!notesByPid.has(n.project_id)) notesByPid.set(n.project_id, blanks());
     notesByPid.get(n.project_id)[i] = n.content;
   }
 
@@ -247,23 +265,18 @@ export function summarizeWeek({
       id: pid,
       name: nameOf(pid),
       archived: !activeIds.has(pid),
-      daily: dailyByPid.get(pid) || [0, 0, 0, 0, 0, 0, 0],
-      notes: notesByPid.get(pid) || ['', '', '', '', '', '', ''],
+      daily: dailyByPid.get(pid) || zeros(),
+      notes: notesByPid.get(pid) || blanks(),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const { rowTotals, colTotals, grandTotal } = rollupWeek(
-    projects.map((p) => p.daily),
-    { rounding }
-  );
+  const { rowTotals, colTotals, grandTotal } = projects.length
+    ? rollupWeek(
+        projects.map((p) => p.daily),
+        { rounding }
+      )
+    : { rowTotals: [], colTotals: zeros(), grandTotal: 0 };
   projects.forEach((p, i) => (p.total = rowTotals[i]));
 
-  return {
-    weekStart,
-    weekEnd: days[6],
-    days,
-    projects,
-    dailyTotals: colTotals,
-    grandTotal,
-  };
+  return { days, projects, dailyTotals: colTotals, grandTotal };
 }

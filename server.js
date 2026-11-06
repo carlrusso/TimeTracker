@@ -10,6 +10,8 @@ import {
   mondayOf,
   weekDays,
   summarizeWeek,
+  summarizeDays,
+  daysBetween,
   monthOf,
   canApproveMonth,
 } from './billing.js';
@@ -688,6 +690,44 @@ app.get('/api/summary', (req, res) => {
   });
 
   res.json({ today: localDate(Date.now()), ...summary });
+});
+
+// ---- client report ---------------------------------------------------------
+
+// The Summary's per-project, per-day grid for any ?from=YYYY-MM-DD&to=YYYY-MM-DD
+// (inclusive), so a client report can run Friday to Thursday instead of being
+// tied to Monday-to-Sunday weeks. Raw ms per day; report.js bills them.
+const MAX_REPORT_DAYS = 366;
+
+app.get('/api/report', (req, res) => {
+  const { from, to } = req.query;
+  if (!isValidDate(from) || !isValidDate(to)) {
+    return res.status(400).json({ error: 'Valid from and to dates required.' });
+  }
+  // Check the span arithmetically before listing days, so a typo'd year can't
+  // make the server walk thousands of years one day at a time.
+  const utc = (d) => Date.UTC(...d.split('-').map((v, i) => Number(v) - (i === 1 ? 1 : 0)));
+  const span = Math.round((utc(to) - utc(from)) / 86400000) + 1;
+  if (span < 1) return res.status(400).json({ error: 'The start date is after the end date.' });
+  if (span > MAX_REPORT_DAYS) {
+    return res.status(400).json({ error: `Pick a range of at most ${MAX_REPORT_DAYS} days.` });
+  }
+  const days = daysBetween(from, to);
+  const [startMs] = dayRange(from);
+  const [, endMs] = dayRange(to);
+
+  const report = summarizeDays({
+    days,
+    entries: stmt.entriesInRange.all(startMs, endMs),
+    active: stmt.activeEntry.get() ?? null,
+    notes: stmt.notesInRange.all(from, to),
+    names: new Map(stmt.allProjects.all().map((p) => [p.id, p.name])),
+    activeIds: new Set(stmt.listProjects.all().map((p) => p.id)),
+    now: Date.now(),
+    rounding: true,
+  });
+
+  res.json({ from, to, today: localDate(Date.now()), ...report });
 });
 
 // ---- CSV export -----------------------------------------------------------

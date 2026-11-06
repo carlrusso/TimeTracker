@@ -69,6 +69,7 @@
         <button id="nextWeek" class="ghost" title="Next week">›</button>
         <button id="thisWeekBtn" class="ghost">This week</button>
         <span class="spacer"></span>
+        <button id="reportBtn" class="ghost" title="Hours and notes for chosen dates and projects, to send to a client">✉ Client report</button>
         <button id="exportWeekBtn">⤓ Export week</button>
         <button id="exportAllBtn" class="ghost">Export all</button>
       </div>
@@ -139,6 +140,36 @@
           <input type="time" step="1" id="newEnd" />
           <button id="addEntryBtn">Add</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Weekly client report: tick projects, copy the text or download a CSV.
+       Filled in by openReport() in app.js from the loaded Summary week. -->
+  <div id="reportModal" class="modal-backdrop" hidden>
+    <div class="modal report-modal" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
+      <div class="modal-head">
+        <h3 id="reportTitle">Client report</h3>
+        <button id="reportClose" class="ghost" aria-label="Close">✕</button>
+      </div>
+      <p class="hint">Billed hours (each day rounded to the nearest ¼ hr) and daily notes for the
+        dates and projects you pick. It opens on the day after the last report you copied or
+        downloaded, through today.</p>
+      <div class="report-range">
+        <label>From <input type="date" id="reportFrom" /></label>
+        <label>To <input type="date" id="reportTo" /></label>
+        <span id="reportLastSent" class="report-last-sent"></span>
+      </div>
+      <fieldset class="report-projects">
+        <legend>Projects</legend>
+        <div id="reportProjects"></div>
+        <p id="reportNoProjects" class="report-none" hidden>No time or notes in these dates.</p>
+      </fieldset>
+      <textarea id="reportText" class="report-text" readonly aria-label="Report text"></textarea>
+      <div class="report-actions">
+        <span id="reportStatus" class="report-status" role="status"></span>
+        <button id="reportCsvBtn" class="ghost">⤓ Download CSV</button>
+        <button id="reportCopyBtn">Copy text</button>
       </div>
     </div>
   </div>

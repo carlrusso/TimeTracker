@@ -60,6 +60,12 @@ Bypass it in a pinch with `git push --no-verify`.
   notes for any day.
 - **Weekly & monthly summaries** — per-project totals, plus a monthly billing view
   whose hours are each day's time rounded to the nearest quarter hour.
+- **Client report** — from the weekly Summary, pick a date range and tick the
+  projects a client should see, and get their billed hours (each day rounded to
+  the nearest ¼ hr, as on the invoice) and daily notes as paste-ready text, or
+  as a CSV. It opens on the day after the last report you copied or downloaded,
+  through today — send every Thursday night and each report runs Friday to
+  Thursday. The ticked projects are remembered too.
 - **CSV exports** — daily detail, and monthly summary / detail / combined reports
   for invoicing.
 

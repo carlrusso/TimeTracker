@@ -13,6 +13,15 @@ import {
 } from './summary.js';
 import { buildDayTimeline, GAP_LABEL_MIN_MS } from './timeline.js';
 import { NOTE_TYPES, formatNoteEntry, appendNoteEntry } from './notes.js';
+import {
+  reportableProjects,
+  buildReport,
+  reportText,
+  reportCsv,
+  reportFilename,
+  rangeLabel,
+  defaultRange,
+} from './report.js';
 
 // ---- tiny helpers ---------------------------------------------------------
 
@@ -644,6 +653,188 @@ async function loadSummary() {
   summary = await api('GET', `/api/summary?week=${selectedWeek}`);
   $('#weekLabel').textContent = weekRangeLabel(summary.weekStart, summary.weekEnd);
   renderSummary(summary);
+}
+
+// ---- client report --------------------------------------------------------
+// Pick a date range and tick the projects a client should see; the text and CSV
+// are rebuilt from /api/report for that range (see report.js). The ticked set
+// and the last range sent are remembered, so a recurring report for the same
+// client opens on the right projects and on the days since the last one.
+
+const REPORT_KEY = 'reportProjects';
+const REPORT_SENT_KEY = 'reportLastSent';
+let reportData = null; // last /api/report payload for the dates in the panel
+
+function readStored(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key));
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
+}
+
+function savedReportSelection() {
+  const ids = readStored(REPORT_KEY);
+  return Array.isArray(ids) ? new Set(ids) : null;
+}
+
+function lastSentRange() {
+  const r = readStored(REPORT_SENT_KEY);
+  return r && typeof r.from === 'string' && typeof r.to === 'string' ? r : null;
+}
+
+function checkedReportIds() {
+  return [...document.querySelectorAll('#reportProjects input:checked')].map((el) => Number(el.value));
+}
+
+function currentReport() {
+  return buildReport(reportData, checkedReportIds());
+}
+
+function setReportStatus(text, warn = false) {
+  const status = $('#reportStatus');
+  status.textContent = text;
+  status.classList.toggle('warn', warn);
+}
+
+function updateReport() {
+  const ready = !!reportData;
+  $('#reportText').value = ready ? reportText(currentReport()) : '';
+  const none = !ready || checkedReportIds().length === 0;
+  $('#reportCopyBtn').disabled = none;
+  $('#reportCsvBtn').disabled = none;
+  setReportStatus('');
+}
+
+// One checkbox per project with anything in the range. First use ticks them
+// all; after that, whatever was ticked last time.
+function renderReportProjects() {
+  const saved = savedReportSelection();
+  const list = $('#reportProjects');
+  list.innerHTML = '';
+  const projects = reportableProjects(reportData);
+  $('#reportNoProjects').hidden = projects.length > 0;
+  for (const p of projects) {
+    const label = document.createElement('label');
+    label.className = 'report-project';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = String(p.id);
+    box.checked = saved ? saved.has(p.id) : true;
+    box.addEventListener('change', () => {
+      // Update just this project, keeping ticks for projects that simply
+      // have nothing in these dates.
+      const keep = savedReportSelection() ?? new Set();
+      if (box.checked) keep.add(p.id);
+      else keep.delete(p.id);
+      writeStored(REPORT_KEY, [...keep]);
+      updateReport();
+    });
+    const name = document.createElement('span');
+    name.textContent = p.name;
+    label.append(box, name);
+    list.appendChild(label);
+  }
+  // Seed the remembered set on first use, so later unticks have a base.
+  if (!saved && projects.length) writeStored(REPORT_KEY, checkedReportIds());
+}
+
+function renderLastSent() {
+  const last = lastSentRange();
+  $('#reportLastSent').textContent = last ? `Last sent: ${rangeLabel(last.from, last.to)}` : '';
+}
+
+async function loadReport() {
+  const from = $('#reportFrom').value;
+  const to = $('#reportTo').value;
+  reportData = null;
+  if (!from || !to || from > to) {
+    $('#reportTitle').textContent = 'Client report';
+    $('#reportProjects').innerHTML = '';
+    $('#reportNoProjects').hidden = true;
+    updateReport();
+    setReportStatus(from > to ? 'The start date is after the end date.' : 'Pick both dates.', true);
+    return;
+  }
+  $('#reportTitle').textContent = `Client report: ${rangeLabel(from, to)}`;
+  try {
+    const data = await api('GET', `/api/report?from=${from}&to=${to}`);
+    // Ignore a reply for dates that have since been changed again.
+    if ($('#reportFrom').value !== from || $('#reportTo').value !== to) return;
+    reportData = data;
+    renderReportProjects();
+    updateReport();
+  } catch (err) {
+    updateReport();
+    setReportStatus(err.message, true);
+  }
+}
+
+async function openReport() {
+  // A note still in its autosave debounce belongs in the report.
+  await flushNotes();
+  const week = summary
+    ? { from: summary.weekStart, to: summary.weekEnd }
+    : { from: todayStr(), to: todayStr() };
+  const range = defaultRange({ lastSent: lastSentRange(), week, today: todayStr() });
+  $('#reportFrom').value = range.from;
+  $('#reportTo').value = range.to;
+  renderLastSent();
+  $('#reportModal').hidden = false;
+  await loadReport();
+  $('#reportCopyBtn').focus();
+}
+
+function closeReport() {
+  $('#reportModal').hidden = true;
+  $('#reportBtn').focus();
+}
+
+// Copying or downloading counts as sending: the next report starts the day
+// after this one ends.
+function markReportSent() {
+  if (!reportData) return;
+  writeStored(REPORT_SENT_KEY, { from: reportData.days[0], to: reportData.days.at(-1) });
+  renderLastSent();
+}
+
+async function copyReport() {
+  const text = $('#reportText').value;
+  let ok = true;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Clipboard API refused (e.g. not focused): fall back to a selection copy.
+    const ta = $('#reportText');
+    ta.select();
+    ok = document.execCommand('copy');
+    if (ok) ta.setSelectionRange(0, 0);
+  }
+  if (ok) markReportSent();
+  // On failure the text is left selected, ready for ⌘C.
+  setReportStatus(ok ? 'Copied ✓' : 'Couldn’t copy — the text is selected, press ⌘C', !ok);
+}
+
+function downloadReportCsv() {
+  const report = currentReport();
+  // BOM so Excel reads UTF-8, matching the server's CSV exports.
+  const blob = new Blob(['\ufeff' + reportCsv(report)], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = reportFilename(report);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  markReportSent();
+  setReportStatus('Downloaded ✓');
 }
 
 function renderSummary(data) {
@@ -1477,7 +1668,19 @@ $('#entryModal').addEventListener('click', (e) => {
   if (e.target.id === 'entryModal') closeEntryModal(); // click outside the dialog
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !$('#entryModal').hidden) closeEntryModal();
+  if (e.key !== 'Escape') return;
+  if (!$('#entryModal').hidden) closeEntryModal();
+  else if (!$('#reportModal').hidden) closeReport();
+});
+
+$('#reportBtn').addEventListener('click', openReport);
+$('#reportClose').addEventListener('click', closeReport);
+$('#reportCopyBtn').addEventListener('click', copyReport);
+$('#reportCsvBtn').addEventListener('click', downloadReportCsv);
+$('#reportFrom').addEventListener('change', loadReport);
+$('#reportTo').addEventListener('change', loadReport);
+$('#reportModal').addEventListener('click', (e) => {
+  if (e.target.id === 'reportModal') closeReport(); // click outside the dialog
 });
 
 window.addEventListener('beforeunload', () => {

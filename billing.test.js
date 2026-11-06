@@ -540,3 +540,53 @@ test('canApproveMonth: a month is approvable on the first instant of the next on
   // ...but not one minute earlier.
   assert.match(canApproveMonth({ month: '2026-08', now: at(2026, 8, 31, 23, 59) }), /over/);
 });
+
+// ---- summarizeDays / daysBetween: arbitrary ranges for the client report ----
+
+test('daysBetween lists an inclusive range across a month end, and [] when reversed', async () => {
+  const { daysBetween } = await import('./billing.js');
+  assert.deepEqual(daysBetween('2026-10-30', '2026-11-02'), [
+    '2026-10-30',
+    '2026-10-31',
+    '2026-11-01',
+    '2026-11-02',
+  ]);
+  assert.deepEqual(daysBetween('2026-11-02', '2026-11-02'), ['2026-11-02']);
+  assert.deepEqual(daysBetween('2026-11-03', '2026-11-02'), []);
+});
+
+test('summarizeDays covers a Friday-to-Thursday range and ignores days outside it', async () => {
+  const { summarizeDays, daysBetween } = await import('./billing.js');
+  const at = (d, h, m = 0) => new Date(2026, 10, d, h, m).getTime();
+  const days = daysBetween('2026-11-06', '2026-11-12'); // Fri .. Thu
+  const s = summarizeDays({
+    days,
+    entries: [
+      { projectId: 1, startTime: at(5, 9), endTime: at(5, 10) }, // Thu before: out
+      { projectId: 1, startTime: at(6, 9), endTime: at(6, 10, 10) }, // Fri: 1:10
+      { projectId: 1, startTime: at(12, 9), endTime: at(12, 11) }, // Thu: 2:00
+      { projectId: 1, startTime: at(13, 9), endTime: at(13, 10) }, // Fri after: out
+    ],
+    notes: [
+      { project_id: 1, date: '2026-11-06', content: 'development: #1' },
+      { project_id: 1, date: '2026-11-13', content: 'out of range' },
+    ],
+    names: new Map([[1, 'Alpha']]),
+    activeIds: new Set([1]),
+  });
+  assert.deepEqual(s.days, days);
+  const [p] = s.projects;
+  assert.equal(p.daily.length, 7);
+  assert.equal(p.daily[0], 70 * 60000);
+  assert.equal(p.daily[6], 120 * 60000);
+  assert.deepEqual(p.notes, ['development: #1', '', '', '', '', '', '']);
+  assert.equal(s.grandTotal, (75 + 120) * 60000); // 1:10 bills as 1:15
+});
+
+test('summarizeDays with no projects returns zeroed totals of the right length', async () => {
+  const { summarizeDays } = await import('./billing.js');
+  const s = summarizeDays({ days: ['2026-11-06', '2026-11-07', '2026-11-08'] });
+  assert.deepEqual(s.projects, []);
+  assert.deepEqual(s.dailyTotals, [0, 0, 0]);
+  assert.equal(s.grandTotal, 0);
+});
