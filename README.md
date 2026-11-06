@@ -51,6 +51,11 @@ Bypass it in a pinch with `git push --no-verify`.
   block to open that project's time entries. It always shows real clock times,
   even when the quarter-hour rounding toggle is on.
 - **Daily notes** — each project has a note per day; it autosaves as you type.
+  The **+** button on each card opens a small form: pick a type (development,
+  call, testing, platform, product), an optional GitHub issue number and
+  optional details, then **Add** to append a
+  standardized entry such as `call: with Bob to discuss data seeding for #123`.
+  Entries are comma-separated and the note stays editable as plain text.
 - **Review past days** — use the date picker (or ‹ / › arrows) to see totals and
   notes for any day.
 - **Weekly & monthly summaries** — per-project totals, plus a monthly billing view

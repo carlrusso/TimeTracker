@@ -12,6 +12,7 @@ import {
   isOvernight,
 } from './summary.js';
 import { buildDayTimeline, GAP_LABEL_MIN_MS } from './timeline.js';
+import { NOTE_TYPES, formatNoteEntry, appendNoteEntry } from './notes.js';
 
 // ---- tiny helpers ---------------------------------------------------------
 
@@ -115,6 +116,7 @@ let state = { date: selectedDate, today: true, activeEntry: null, projects: [], 
 let summary = null; // last loaded summary payload (for export range)
 const expandedNoteRows = new Set(); // project ids whose Summary notes are open
 const pendingNoteTimers = new Map(); // projectId -> { timer, date }
+const noteDrafts = new Map(); // projectId -> { date, type, issue, text } in the note composer
 let modalProjectId = null; // project whose entries are open in the editor
 
 // ---- view switching -------------------------------------------------------
@@ -245,10 +247,21 @@ function render() {
             : ''
         }
         <button class="edit-btn" title="Edit time entries">🕑 Edit</button>
+        <button class="nc-toggle" type="button" title="Add a note entry" aria-label="Add a note entry" aria-expanded="false" aria-controls="compose-${p.id}">+</button>
       </div>
       <div class="note-wrap">
         <textarea placeholder="What did you accomplish on this project today?"></textarea>
         <span class="saved-tag">Saved ✓</span>
+      </div>
+      <div class="note-compose" id="compose-${p.id}" hidden>
+        <select class="nc-type" aria-label="Note type">
+          <option value="">Type…</option>
+          ${NOTE_TYPES.map((t) => `<option value="${t}">${t}</option>`).join('')}
+        </select>
+        <span class="nc-issue-wrap"><input class="nc-issue" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="issue" aria-label="GitHub issue number (optional)" autocomplete="off" /></span>
+        <input class="nc-text" type="text" placeholder="Details (optional)" aria-label="Details (optional)" autocomplete="off" />
+        <button class="nc-add" type="button" disabled>Add</button>
+        <p class="nc-preview" hidden></p>
       </div>`;
 
     card.querySelector('.project-name').textContent = p.name;
@@ -275,6 +288,10 @@ function render() {
           console.error('Note save failed:', err)
         );
       });
+      wireNoteComposer(card, p.id, ta);
+    } else {
+      card.querySelector('.note-compose').remove();
+      card.querySelector('.nc-toggle').remove();
     }
 
     wrap.appendChild(card);
@@ -1256,6 +1273,102 @@ async function saveNote(projectId, content, textarea, date = selectedDate) {
     const tag = textarea.parentElement.querySelector('.saved-tag');
     tag.classList.add('show');
     setTimeout(() => tag.classList.remove('show'), 1200);
+  }
+}
+
+// The composer under each note: pick a type, optionally an issue number and
+// details, and Add appends the formatted entry (see notes.js) to the note text.
+// The note stays an ordinary editable textarea, so entries can be fixed or
+// removed by hand afterwards.
+function wireNoteComposer(card, projectId, ta) {
+  const type = card.querySelector('.nc-type');
+  const issue = card.querySelector('.nc-issue');
+  const text = card.querySelector('.nc-text');
+  const add = card.querySelector('.nc-add');
+  const preview = card.querySelector('.nc-preview');
+  const form = card.querySelector('.note-compose');
+  const plus = card.querySelector('.nc-toggle');
+
+  // Starting or stopping a timer re-renders every card; carry a half-built
+  // entry (and whether the form was open) across that, but not onto a
+  // different day — a new day starts with every form collapsed.
+  const draft = noteDrafts.get(projectId);
+  if (draft && draft.date === selectedDate) {
+    type.value = draft.type;
+    issue.value = draft.issue;
+    text.value = draft.text;
+  }
+  let open = !!(draft && draft.date === selectedDate && draft.open);
+
+  const current = () => formatNoteEntry({ type: type.value, issue: issue.value, text: text.value });
+  const sync = () => {
+    noteDrafts.set(projectId, {
+      date: selectedDate,
+      open,
+      type: type.value,
+      issue: issue.value,
+      text: text.value,
+    });
+    form.hidden = !open;
+    plus.textContent = open ? '−' : '+';
+    plus.classList.toggle('open', open);
+    plus.setAttribute('aria-expanded', String(open));
+    plus.title = open ? 'Close the note entry form' : 'Add a note entry';
+    // A type is the one required part; issue and details are optional.
+    add.disabled = !type.value;
+    preview.hidden = !type.value;
+    preview.textContent = type.value ? `Adds “${current()}”` : '';
+  };
+
+  const submit = () => {
+    if (!type.value) return type.focus();
+    ta.value = appendNoteEntry(ta.value, current());
+    // Done: clear the form and fold it away so the card is tidy again. The
+    // type is kept, so the next + opens on the same one.
+    issue.value = '';
+    text.value = '';
+    open = false;
+    sync();
+    // Save now rather than on the typing debounce — this is a deliberate action.
+    saveNote(projectId, ta.value, ta, selectedDate).catch((err) =>
+      console.error('Note save failed:', err)
+    );
+    plus.focus();
+  };
+
+  // Closing keeps whatever was typed, so reopening picks up where you left off.
+  const setOpen = (value) => {
+    open = value;
+    sync();
+    if (open) (type.value ? issue : type).focus();
+    else plus.focus();
+  };
+
+  sync();
+  plus.addEventListener('click', () => setOpen(!open));
+  form.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      setOpen(false);
+    }
+  });
+  type.addEventListener('change', sync);
+  // The field holds just the number; the "#" is drawn beside it and added by
+  // formatNoteEntry. Strip anything else as it's typed or pasted ("#123" → "123").
+  issue.addEventListener('input', () => {
+    const digits = issue.value.replace(/\D/g, '');
+    if (digits !== issue.value) issue.value = digits;
+    sync();
+  });
+  text.addEventListener('input', sync);
+  add.addEventListener('click', submit);
+  for (const el of [issue, text]) {
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submit();
+      }
+    });
   }
 }
 
