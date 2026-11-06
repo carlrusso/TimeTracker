@@ -69,7 +69,7 @@
         <button id="nextWeek" class="ghost" title="Next week">›</button>
         <button id="thisWeekBtn" class="ghost">This week</button>
         <span class="spacer"></span>
-        <button id="reportBtn" class="ghost" title="Hours and notes for chosen dates and projects, to send to a client">✉ Client report</button>
+        <button id="reportBtn" class="ghost" title="Hours and notes for one client over chosen dates">✉ Client report</button>
         <button id="exportWeekBtn">⤓ Export week</button>
         <button id="exportAllBtn" class="ghost">Export all</button>
       </div>
@@ -144,7 +144,7 @@
     </div>
   </div>
 
-  <!-- Weekly client report: tick projects, copy the text or download a CSV.
+  <!-- Client report: pick dates and a client, copy the text or download a CSV.
        Filled in by openReport() in app.js from the loaded Summary week. -->
   <div id="reportModal" class="modal-backdrop" hidden>
     <div class="modal report-modal" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
@@ -153,7 +153,7 @@
         <button id="reportClose" class="ghost" aria-label="Close">✕</button>
       </div>
       <p class="hint">Billed hours (each day rounded to the nearest ¼ hr) and daily notes for the
-        dates and projects you pick. It opens on the day after the last report you copied or
+        dates and client you pick. It opens on the day after the last report you copied or
         downloaded, through today.</p>
       <div class="report-range">
         <label>From <input type="date" id="reportFrom" /></label>
@@ -161,11 +161,11 @@
         <span id="reportLastSent" class="report-last-sent"></span>
       </div>
       <fieldset class="report-projects">
-        <legend>Projects</legend>
+        <legend>Client</legend>
         <div id="reportProjects"></div>
         <p id="reportNoProjects" class="report-none" hidden>No time or notes in these dates.</p>
       </fieldset>
-      <textarea id="reportText" class="report-text" readonly aria-label="Report text"></textarea>
+      <textarea id="reportText" class="report-text" readonly aria-label="Report text" placeholder="Pick a client to see their report."></textarea>
       <div class="report-actions">
         <span id="reportStatus" class="report-status" role="status"></span>
         <button id="reportCsvBtn" class="ghost">⤓ Download CSV</button>

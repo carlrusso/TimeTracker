@@ -656,12 +656,12 @@ async function loadSummary() {
 }
 
 // ---- client report --------------------------------------------------------
-// Pick a date range and tick the projects a client should see; the text and CSV
-// are rebuilt from /api/report for that range (see report.js). The ticked set
-// and the last range sent are remembered, so a recurring report for the same
-// client opens on the right projects and on the days since the last one.
+// Pick a date range and a client; the text and CSV are rebuilt from /api/report
+// for that range (see report.js). The client and the last range sent are
+// remembered, so a recurring report opens on the right client and on the days
+// since the last one.
 
-const REPORT_KEY = 'reportProjects';
+const REPORT_KEY = 'reportClient';
 const REPORT_SENT_KEY = 'reportLastSent';
 let reportData = null; // last /api/report payload for the dates in the panel
 
@@ -679,9 +679,9 @@ function writeStored(key, value) {
   } catch {}
 }
 
-function savedReportSelection() {
-  const ids = readStored(REPORT_KEY);
-  return Array.isArray(ids) ? new Set(ids) : null;
+function savedReportClient() {
+  const id = readStored(REPORT_KEY);
+  return Number.isInteger(id) ? id : null;
 }
 
 function lastSentRange() {
@@ -689,12 +689,14 @@ function lastSentRange() {
   return r && typeof r.from === 'string' && typeof r.to === 'string' ? r : null;
 }
 
-function checkedReportIds() {
-  return [...document.querySelectorAll('#reportProjects input:checked')].map((el) => Number(el.value));
+// The picked client as a one-element list (buildReport takes a list), or [].
+function selectedReportIds() {
+  const picked = document.querySelector('#reportProjects input:checked');
+  return picked ? [Number(picked.value)] : [];
 }
 
 function currentReport() {
-  return buildReport(reportData, checkedReportIds());
+  return buildReport(reportData, selectedReportIds());
 }
 
 function setReportStatus(text, warn = false) {
@@ -704,45 +706,42 @@ function setReportStatus(text, warn = false) {
 }
 
 function updateReport() {
-  const ready = !!reportData;
-  $('#reportText').value = ready ? reportText(currentReport()) : '';
-  const none = !ready || checkedReportIds().length === 0;
+  const none = !reportData || selectedReportIds().length === 0;
+  // With no client picked the box stays empty and shows its placeholder.
+  $('#reportText').value = none ? '' : reportText(currentReport());
   $('#reportCopyBtn').disabled = none;
   $('#reportCsvBtn').disabled = none;
   setReportStatus('');
 }
 
-// One checkbox per project with anything in the range. First use ticks them
-// all; after that, whatever was ticked last time.
+// One radio button per project with anything in the range — a report is for a
+// single client. The client picked last time stays picked, and is listed even
+// in dates where it has nothing, so a quiet week reads "nothing to report"
+// instead of quietly switching to someone else's hours.
 function renderReportProjects() {
-  const saved = savedReportSelection();
+  const saved = savedReportClient();
   const list = $('#reportProjects');
   list.innerHTML = '';
-  const projects = reportableProjects(reportData);
+  const reportable = new Set(reportableProjects(reportData).map((p) => p.id));
+  const projects = reportData.projects.filter((p) => reportable.has(p.id) || p.id === saved);
   $('#reportNoProjects').hidden = projects.length > 0;
   for (const p of projects) {
     const label = document.createElement('label');
     label.className = 'report-project';
-    const box = document.createElement('input');
-    box.type = 'checkbox';
-    box.value = String(p.id);
-    box.checked = saved ? saved.has(p.id) : true;
-    box.addEventListener('change', () => {
-      // Update just this project, keeping ticks for projects that simply
-      // have nothing in these dates.
-      const keep = savedReportSelection() ?? new Set();
-      if (box.checked) keep.add(p.id);
-      else keep.delete(p.id);
-      writeStored(REPORT_KEY, [...keep]);
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'reportClient';
+    radio.value = String(p.id);
+    radio.checked = p.id === saved;
+    radio.addEventListener('change', () => {
+      writeStored(REPORT_KEY, p.id);
       updateReport();
     });
     const name = document.createElement('span');
     name.textContent = p.name;
-    label.append(box, name);
+    label.append(radio, name);
     list.appendChild(label);
   }
-  // Seed the remembered set on first use, so later unticks have a base.
-  if (!saved && projects.length) writeStored(REPORT_KEY, checkedReportIds());
 }
 
 function renderLastSent() {
@@ -751,6 +750,13 @@ function renderLastSent() {
 }
 
 async function loadReport() {
+  // Neither date may be after today. The pickers' max stops choosing one, but
+  // a date can still be typed in, so pull it back here too.
+  const today = todayStr();
+  for (const input of [$('#reportFrom'), $('#reportTo')]) {
+    input.max = today;
+    if (input.value > today) input.value = today;
+  }
   const from = $('#reportFrom').value;
   const to = $('#reportTo').value;
   reportData = null;

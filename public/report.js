@@ -89,7 +89,7 @@ export function buildReport(summary, projectIds) {
 export function reportText(report) {
   const lines = [`Hours & activity: ${rangeLabel(report.from, report.to)}`];
   if (!report.projects.length) {
-    lines.push('', 'No time or notes for the selected projects in these dates.');
+    lines.push('', 'No time or notes for this client in these dates.');
     return lines.join('\n');
   }
   for (const p of report.projects) {
@@ -146,13 +146,28 @@ function nextDay(dateStr) {
 // Thursday night gives Friday-to-Thursday with no gaps or overlaps, and a late
 // or early send just stretches or shrinks the next one. Reopening on the day
 // it was sent (nothing new to cover yet) shows that last report again. With no
-// report sent yet, it is the week on screen in the Summary.
+// report sent yet, it is the week on screen in the Summary, up to today.
+//
+// The end is never after today: there is nothing to report yet for days that
+// haven't happened, and a future end would be remembered as "sent" and make
+// the next report skip real days.
 //
 //   lastSent   { from, to } | null
 //   week       { from, to } the Summary's week
 //   today      "YYYY-MM-DD"
 export function defaultRange({ lastSent, week, today }) {
-  if (!lastSent) return { ...week };
-  const from = nextDay(lastSent.to);
-  return from <= today ? { from, to: today } : { from: lastSent.from, to: lastSent.to };
+  let range;
+  if (!lastSent) range = week;
+  else {
+    const from = nextDay(lastSent.to);
+    range = from <= today ? { from, to: today } : lastSent;
+  }
+  return clampRange(range, today);
+}
+
+// Pull a range's end back to today if it runs past it, and its start with it
+// if the whole range is in the future.
+export function clampRange({ from, to }, today) {
+  const end = to > today ? today : to;
+  return { from: from > end ? end : from, to: end };
 }

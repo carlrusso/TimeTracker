@@ -110,7 +110,7 @@ test('reportText keeps a multi-line note on its day line', () => {
 test('reportText says so when there is nothing to report', () => {
   assert.equal(
     reportText(buildReport(data(), [2])),
-    'Hours & activity: Nov 6 – 12, 2026\n\nNo time or notes for the selected projects in these dates.'
+    'Hours & activity: Nov 6 – 12, 2026\n\nNo time or notes for this client in these dates.'
   );
 });
 
@@ -166,8 +166,39 @@ test('defaultRange reopens the last report on the day it was sent', async () => 
   );
 });
 
-test('defaultRange falls back to the Summary week when nothing has been sent', async () => {
+test('defaultRange falls back to the Summary week, up to today, when nothing has been sent', async () => {
   const { defaultRange } = await import('./public/report.js');
-  const week = { from: '2026-11-02', to: '2026-11-08' };
-  assert.deepEqual(defaultRange({ lastSent: null, week, today: '2026-11-06' }), week);
+  // A past week is used whole.
+  const past = { from: '2026-10-26', to: '2026-11-01' };
+  assert.deepEqual(defaultRange({ lastSent: null, week: past, today: '2026-11-06' }), past);
+  // This week stops at today (Fri), not Sunday.
+  assert.deepEqual(
+    defaultRange({ lastSent: null, week: { from: '2026-11-02', to: '2026-11-08' }, today: '2026-11-06' }),
+    { from: '2026-11-02', to: '2026-11-06' }
+  );
+  // A future week on screen collapses to today.
+  assert.deepEqual(
+    defaultRange({ lastSent: null, week: { from: '2026-11-09', to: '2026-11-15' }, today: '2026-11-06' }),
+    { from: '2026-11-06', to: '2026-11-06' }
+  );
+});
+
+test('defaultRange never ends after today, even if a future range was sent', async () => {
+  const { defaultRange } = await import('./public/report.js');
+  assert.deepEqual(
+    defaultRange({
+      lastSent: { from: '2026-11-06', to: '2026-11-12' },
+      week: { from: '2026-11-02', to: '2026-11-08' },
+      today: '2026-11-06',
+    }),
+    { from: '2026-11-06', to: '2026-11-06' }
+  );
+});
+
+test('clampRange leaves a past range alone and pulls a future end back to today', async () => {
+  const { clampRange } = await import('./public/report.js');
+  const today = '2026-11-06';
+  assert.deepEqual(clampRange({ from: '2026-11-01', to: '2026-11-05' }, today), { from: '2026-11-01', to: '2026-11-05' });
+  assert.deepEqual(clampRange({ from: '2026-11-01', to: '2026-11-20' }, today), { from: '2026-11-01', to: today });
+  assert.deepEqual(clampRange({ from: '2026-11-10', to: '2026-11-20' }, today), { from: today, to: today });
 });
