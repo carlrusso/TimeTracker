@@ -12,6 +12,15 @@ import {
   isOvernight,
 } from './summary.js';
 import { buildDayTimeline, GAP_LABEL_MIN_MS } from './timeline.js';
+import { NOTE_TYPES, formatNoteEntry, appendNoteEntry } from './notes.js';
+import {
+  reportableProjects,
+  buildReport,
+  reportText,
+  reportCsv,
+  reportFilename,
+  rangeLabel,
+} from './report.js';
 
 // ---- tiny helpers ---------------------------------------------------------
 
@@ -115,6 +124,7 @@ let state = { date: selectedDate, today: true, activeEntry: null, projects: [], 
 let summary = null; // last loaded summary payload (for export range)
 const expandedNoteRows = new Set(); // project ids whose Summary notes are open
 const pendingNoteTimers = new Map(); // projectId -> { timer, date }
+const noteDrafts = new Map(); // projectId -> { date, type, issue, text } in the note composer
 let modalProjectId = null; // project whose entries are open in the editor
 
 // ---- view switching -------------------------------------------------------
@@ -245,10 +255,21 @@ function render() {
             : ''
         }
         <button class="edit-btn" title="Edit time entries">🕑 Edit</button>
+        <button class="nc-toggle" type="button" title="Add a note entry" aria-label="Add a note entry" aria-expanded="false" aria-controls="compose-${p.id}">+</button>
       </div>
       <div class="note-wrap">
         <textarea placeholder="What did you accomplish on this project today?"></textarea>
         <span class="saved-tag">Saved ✓</span>
+      </div>
+      <div class="note-compose" id="compose-${p.id}" hidden>
+        <select class="nc-type" aria-label="Note type">
+          <option value="">Type…</option>
+          ${NOTE_TYPES.map((t) => `<option value="${t}">${t}</option>`).join('')}
+        </select>
+        <span class="nc-issue-wrap"><input class="nc-issue" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="issue" aria-label="GitHub issue number (optional)" autocomplete="off" /></span>
+        <input class="nc-text" type="text" placeholder="Details (optional)" aria-label="Details (optional)" autocomplete="off" />
+        <button class="nc-add" type="button" disabled>Add</button>
+        <p class="nc-preview" hidden></p>
       </div>`;
 
     card.querySelector('.project-name').textContent = p.name;
@@ -275,6 +296,10 @@ function render() {
           console.error('Note save failed:', err)
         );
       });
+      wireNoteComposer(card, p.id, ta);
+    } else {
+      card.querySelector('.note-compose').remove();
+      card.querySelector('.nc-toggle').remove();
     }
 
     wrap.appendChild(card);
@@ -627,6 +652,176 @@ async function loadSummary() {
   summary = await api('GET', `/api/summary?week=${selectedWeek}`);
   $('#weekLabel').textContent = weekRangeLabel(summary.weekStart, summary.weekEnd);
   renderSummary(summary);
+}
+
+// ---- client report --------------------------------------------------------
+// Pick a date range and a client; the text and CSV are rebuilt from /api/report
+// for that range (see report.js). It opens with no start date and today as the
+// end, so you pick where it starts; only the client is remembered.
+
+const REPORT_KEY = 'reportClient';
+let reportData = null; // last /api/report payload for the dates in the panel
+
+function readStored(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key));
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
+}
+
+function savedReportClient() {
+  const id = readStored(REPORT_KEY);
+  return Number.isInteger(id) ? id : null;
+}
+
+// The picked client as a one-element list (buildReport takes a list), or [].
+function selectedReportIds() {
+  const picked = document.querySelector('#reportProjects input:checked');
+  return picked ? [Number(picked.value)] : [];
+}
+
+function currentReport() {
+  return buildReport(reportData, selectedReportIds());
+}
+
+function setReportStatus(text, warn = false) {
+  const status = $('#reportStatus');
+  status.textContent = text;
+  status.classList.toggle('warn', warn);
+}
+
+function updateReport() {
+  const none = !reportData || selectedReportIds().length === 0;
+  // With no client picked the box stays empty and shows its placeholder.
+  $('#reportText').value = none ? '' : reportText(currentReport());
+  $('#reportCopyBtn').disabled = none;
+  $('#reportCsvBtn').disabled = none;
+  setReportStatus('');
+}
+
+// One radio button per project with anything in the range — a report is for a
+// single client. The client picked last time stays picked, and is listed even
+// in dates where it has nothing, so a quiet week reads "nothing to report"
+// instead of quietly switching to someone else's hours.
+function renderReportProjects() {
+  const saved = savedReportClient();
+  const list = $('#reportProjects');
+  list.innerHTML = '';
+  const reportable = new Set(reportableProjects(reportData).map((p) => p.id));
+  const projects = reportData.projects.filter((p) => reportable.has(p.id) || p.id === saved);
+  $('#reportNoProjects').hidden = projects.length > 0;
+  for (const p of projects) {
+    const label = document.createElement('label');
+    label.className = 'report-project';
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'reportClient';
+    radio.value = String(p.id);
+    radio.checked = p.id === saved;
+    radio.addEventListener('change', () => {
+      writeStored(REPORT_KEY, p.id);
+      updateReport();
+    });
+    const name = document.createElement('span');
+    name.textContent = p.name;
+    label.append(radio, name);
+    list.appendChild(label);
+  }
+}
+
+async function loadReport() {
+  // Neither date may be after today. The pickers' max stops choosing one, but
+  // a date can still be typed in, so pull it back here too.
+  const today = todayStr();
+  for (const input of [$('#reportFrom'), $('#reportTo')]) {
+    input.max = today;
+    if (input.value > today) input.value = today;
+  }
+  const from = $('#reportFrom').value;
+  const to = $('#reportTo').value;
+  // Clear the old report and mute Copy/Download until this range arrives, so
+  // neither acts on the previous dates (or on nothing) mid-load.
+  reportData = null;
+  updateReport();
+  if (!from || !to || from > to) {
+    $('#reportTitle').textContent = 'Client report';
+    $('#reportProjects').innerHTML = '';
+    $('#reportNoProjects').hidden = true;
+    updateReport();
+    if (from && to) setReportStatus('The start date is after the end date.', true);
+    else setReportStatus(from ? 'Pick an end date.' : 'Pick a start date.');
+    return;
+  }
+  $('#reportTitle').textContent = `Client report: ${rangeLabel(from, to)}`;
+  try {
+    const data = await api('GET', `/api/report?from=${from}&to=${to}`);
+    // Ignore a reply for dates that have since been changed again.
+    if ($('#reportFrom').value !== from || $('#reportTo').value !== to) return;
+    reportData = data;
+    renderReportProjects();
+    updateReport();
+  } catch (err) {
+    if ($('#reportFrom').value !== from || $('#reportTo').value !== to) return;
+    updateReport();
+    setReportStatus(err.message, true);
+  }
+}
+
+async function openReport() {
+  // A note still in its autosave debounce belongs in the report.
+  await flushNotes();
+  // You always choose where the report starts; it runs through today unless
+  // you pick an earlier end.
+  $('#reportFrom').value = '';
+  $('#reportTo').value = todayStr();
+  $('#reportModal').hidden = false;
+  await loadReport();
+  $('#reportFrom').focus();
+}
+
+function closeReport() {
+  $('#reportModal').hidden = true;
+  $('#reportBtn').focus();
+}
+
+async function copyReport() {
+  if (!reportData) return;
+  const text = $('#reportText').value;
+  let ok = true;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Clipboard API refused (e.g. not focused): fall back to a selection copy.
+    const ta = $('#reportText');
+    ta.select();
+    ok = document.execCommand('copy');
+    if (ok) ta.setSelectionRange(0, 0);
+  }
+  // On failure the text is left selected, ready for ⌘C.
+  setReportStatus(ok ? 'Copied ✓' : 'Couldn’t copy — the text is selected, press ⌘C', !ok);
+}
+
+function downloadReportCsv() {
+  if (!reportData) return;
+  const report = currentReport();
+  // BOM so Excel reads UTF-8, matching the server's CSV exports.
+  const blob = new Blob(['\ufeff' + reportCsv(report)], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = reportFilename(report);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setReportStatus('Downloaded ✓');
 }
 
 function renderSummary(data) {
@@ -1259,6 +1454,102 @@ async function saveNote(projectId, content, textarea, date = selectedDate) {
   }
 }
 
+// The composer under each note: pick a type, optionally an issue number and
+// details, and Add appends the formatted entry (see notes.js) to the note text.
+// The note stays an ordinary editable textarea, so entries can be fixed or
+// removed by hand afterwards.
+function wireNoteComposer(card, projectId, ta) {
+  const type = card.querySelector('.nc-type');
+  const issue = card.querySelector('.nc-issue');
+  const text = card.querySelector('.nc-text');
+  const add = card.querySelector('.nc-add');
+  const preview = card.querySelector('.nc-preview');
+  const form = card.querySelector('.note-compose');
+  const plus = card.querySelector('.nc-toggle');
+
+  // Starting or stopping a timer re-renders every card; carry a half-built
+  // entry (and whether the form was open) across that, but not onto a
+  // different day — a new day starts with every form collapsed.
+  const draft = noteDrafts.get(projectId);
+  if (draft && draft.date === selectedDate) {
+    type.value = draft.type;
+    issue.value = draft.issue;
+    text.value = draft.text;
+  }
+  let open = !!(draft && draft.date === selectedDate && draft.open);
+
+  const current = () => formatNoteEntry({ type: type.value, issue: issue.value, text: text.value });
+  const sync = () => {
+    noteDrafts.set(projectId, {
+      date: selectedDate,
+      open,
+      type: type.value,
+      issue: issue.value,
+      text: text.value,
+    });
+    form.hidden = !open;
+    plus.textContent = open ? '−' : '+';
+    plus.classList.toggle('open', open);
+    plus.setAttribute('aria-expanded', String(open));
+    plus.title = open ? 'Close the note entry form' : 'Add a note entry';
+    // A type is the one required part; issue and details are optional.
+    add.disabled = !type.value;
+    preview.hidden = !type.value;
+    preview.textContent = type.value ? `Adds “${current()}”` : '';
+  };
+
+  const submit = () => {
+    if (!type.value) return type.focus();
+    ta.value = appendNoteEntry(ta.value, current());
+    // Done: clear the form and fold it away so the card is tidy again. The
+    // type is kept, so the next + opens on the same one.
+    issue.value = '';
+    text.value = '';
+    open = false;
+    sync();
+    // Save now rather than on the typing debounce — this is a deliberate action.
+    saveNote(projectId, ta.value, ta, selectedDate).catch((err) =>
+      console.error('Note save failed:', err)
+    );
+    plus.focus();
+  };
+
+  // Closing keeps whatever was typed, so reopening picks up where you left off.
+  const setOpen = (value) => {
+    open = value;
+    sync();
+    if (open) (type.value ? issue : type).focus();
+    else plus.focus();
+  };
+
+  sync();
+  plus.addEventListener('click', () => setOpen(!open));
+  form.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      setOpen(false);
+    }
+  });
+  type.addEventListener('change', sync);
+  // The field holds just the number; the "#" is drawn beside it and added by
+  // formatNoteEntry. Strip anything else as it's typed or pasted ("#123" → "123").
+  issue.addEventListener('input', () => {
+    const digits = issue.value.replace(/\D/g, '');
+    if (digits !== issue.value) issue.value = digits;
+    sync();
+  });
+  text.addEventListener('input', sync);
+  add.addEventListener('click', submit);
+  for (const el of [issue, text]) {
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submit();
+      }
+    });
+  }
+}
+
 async function flushNotes() {
   for (const [id, { date }] of [...pendingNoteTimers]) {
     const ta = document.querySelector(`.project[data-id="${id}"] textarea`);
@@ -1364,7 +1655,19 @@ $('#entryModal').addEventListener('click', (e) => {
   if (e.target.id === 'entryModal') closeEntryModal(); // click outside the dialog
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !$('#entryModal').hidden) closeEntryModal();
+  if (e.key !== 'Escape') return;
+  if (!$('#entryModal').hidden) closeEntryModal();
+  else if (!$('#reportModal').hidden) closeReport();
+});
+
+$('#reportBtn').addEventListener('click', openReport);
+$('#reportClose').addEventListener('click', closeReport);
+$('#reportCopyBtn').addEventListener('click', copyReport);
+$('#reportCsvBtn').addEventListener('click', downloadReportCsv);
+$('#reportFrom').addEventListener('change', loadReport);
+$('#reportTo').addEventListener('change', loadReport);
+$('#reportModal').addEventListener('click', (e) => {
+  if (e.target.id === 'reportModal') closeReport(); // click outside the dialog
 });
 
 window.addEventListener('beforeunload', () => {

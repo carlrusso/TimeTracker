@@ -503,6 +503,66 @@ table.detail tbody tr.day-start:first-child th { border-top: none; }
 }
 .saved-tag.show { opacity: 1; }
 
+/* Note composer: type + issue on the first line, details + Add on the second,
+   so it fits the ~300px a tile has inside its padding. */
+.note-compose {
+  display: grid;
+  grid-template-columns: 1fr 76px;
+  gap: 6px;
+  margin-top: 8px;
+}
+.note-compose[hidden] { display: none; }
+
+/* The + in the actions row that opens and closes the composer. */
+.nc-toggle {
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  padding: 6px 0;
+  width: 34px;
+  font-size: 18px;
+  line-height: 1;
+}
+.nc-toggle:hover { background: var(--border); color: var(--text); }
+.nc-toggle.open { color: var(--accent); border-color: var(--accent); }
+
+.note-compose select,
+.note-compose input {
+  min-width: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-family: inherit;
+  font-size: 13px;
+  color-scheme: dark;
+}
+.note-compose select:focus,
+.note-compose input:focus { outline: none; border-color: var(--accent); }
+.note-compose input::placeholder { color: var(--muted); }
+/* A fixed "#" inside the issue box: you type 123, the entry reads #123. */
+.nc-issue-wrap { position: relative; display: flex; min-width: 0; }
+.nc-issue-wrap::before {
+  content: "#";
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 13px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.nc-issue-wrap .nc-issue { width: 100%; padding-left: 20px; }
+.note-compose .nc-add { padding: 6px 12px; font-size: 13px; }
+.nc-preview {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 /* ---- day timeline --------------------------------------------------------
    A single ribbon under the project cards: project color where time is logged,
    bare track where it isn't. Segments are positioned as percentages of the
@@ -723,6 +783,65 @@ table.detail tbody tr.day-start:first-child th { border-top: none; }
 }
 .modal-head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
 .modal-head h3 { margin: 0; font-size: 17px; flex: 1; }
+
+/* ---- weekly client report modal ---- */
+.report-modal { max-width: 620px; }
+.report-modal .hint { font-size: 13px; margin-bottom: 14px; }
+.report-range {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.report-range label { display: flex; align-items: center; gap: 6px; }
+.report-range input[type="date"] {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-family: inherit;
+  font-size: 13px;
+  color-scheme: dark;
+}
+.report-range input[type="date"]:focus { outline: none; border-color: var(--accent); }
+.report-none { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.report-projects {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 12px 10px;
+  margin: 0 0 12px;
+}
+.report-projects legend {
+  padding: 0 6px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+#reportProjects { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.report-project { display: flex; align-items: center; gap: 7px; font-size: 14px; cursor: pointer; }
+.report-project input { accent-color: var(--accent-strong); }
+.report-text {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 11px 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.report-text:focus { outline: none; border-color: var(--accent); }
+.report-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.report-status { flex: 1; font-size: 13px; color: var(--green); }
+.report-status.warn { color: #e0a33e; }
 
 .entry-list { display: flex; flex-direction: column; gap: 10px; }
 .entry-row { display: flex; align-items: center; gap: 8px; }

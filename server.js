@@ -1,4 +1,5 @@
 import express from 'express';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { db, DB_PATH } from './db.js';
@@ -10,6 +11,8 @@ import {
   mondayOf,
   weekDays,
   summarizeWeek,
+  summarizeDays,
+  daysBetween,
   monthOf,
   canApproveMonth,
 } from './billing.js';
@@ -23,6 +26,10 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4321;
+// Listen on loopback only by default: the app has no login, so binding every
+// interface would let anyone on the same network read and edit your time.
+// Set HOST=0.0.0.0 to deliberately expose it (e.g. to reach it from a phone).
+const HOST = process.env.HOST || '127.0.0.1';
 
 const app = express();
 app.use(express.json());
@@ -690,6 +697,44 @@ app.get('/api/summary', (req, res) => {
   res.json({ today: localDate(Date.now()), ...summary });
 });
 
+// ---- client report ---------------------------------------------------------
+
+// The Summary's per-project, per-day grid for any ?from=YYYY-MM-DD&to=YYYY-MM-DD
+// (inclusive), so a client report can run Friday to Thursday instead of being
+// tied to Monday-to-Sunday weeks. Raw ms per day; report.js bills them.
+const MAX_REPORT_DAYS = 366;
+
+app.get('/api/report', (req, res) => {
+  const { from, to } = req.query;
+  if (!isValidDate(from) || !isValidDate(to)) {
+    return res.status(400).json({ error: 'Valid from and to dates required.' });
+  }
+  // Check the span arithmetically before listing days, so a typo'd year can't
+  // make the server walk thousands of years one day at a time.
+  const utc = (d) => Date.UTC(...d.split('-').map((v, i) => Number(v) - (i === 1 ? 1 : 0)));
+  const span = Math.round((utc(to) - utc(from)) / 86400000) + 1;
+  if (span < 1) return res.status(400).json({ error: 'The start date is after the end date.' });
+  if (span > MAX_REPORT_DAYS) {
+    return res.status(400).json({ error: `Pick a range of at most ${MAX_REPORT_DAYS} days.` });
+  }
+  const days = daysBetween(from, to);
+  const [startMs] = dayRange(from);
+  const [, endMs] = dayRange(to);
+
+  const report = summarizeDays({
+    days,
+    entries: stmt.entriesInRange.all(startMs, endMs),
+    active: stmt.activeEntry.get() ?? null,
+    notes: stmt.notesInRange.all(from, to),
+    names: new Map(stmt.allProjects.all().map((p) => [p.id, p.name])),
+    activeIds: new Set(stmt.listProjects.all().map((p) => p.id)),
+    now: Date.now(),
+    rounding: true,
+  });
+
+  res.json({ from, to, today: localDate(Date.now()), ...report });
+});
+
 // ---- CSV export -----------------------------------------------------------
 
 // One row per project per day (with time and/or a note). Optional ?from&?to.
@@ -834,20 +879,36 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Internal server error.' });
 });
 
-const server = app.listen(PORT, () => {
-  console.log(`\n  ⏱  TimeTracker running at  http://localhost:${PORT}`);
+function portInUse() {
+  console.error(
+    `\n  ✗ Port ${PORT} is already in use — another TimeTracker (or the live preview) is\n` +
+      `    probably running. Stop it, or start this one elsewhere:  PORT=4322 npm start\n`
+  );
+  process.exit(1);
+}
+
+// Knock before binding. macOS lets this process bind 127.0.0.1:PORT even while
+// another one holds the port on every interface (an older copy, or one started
+// with HOST=0.0.0.0), so EADDRINUSE alone would let two servers share data.db.
+const portTaken = await new Promise((resolve) => {
+  const probe = net.connect({ host: '127.0.0.1', port: PORT });
+  probe.once('connect', () => {
+    probe.destroy();
+    resolve(true);
+  });
+  probe.once('error', () => resolve(false));
+});
+if (portTaken) portInUse();
+
+const server = app.listen(PORT, HOST, () => {
+  const shown = HOST === '127.0.0.1' ? 'localhost' : HOST;
+  console.log(`\n  ⏱  TimeTracker running at  http://${shown}:${PORT}`);
   console.log(`     database: ${DB_PATH}\n`);
 });
 
 // Fail loudly (and with advice) instead of dumping an unhandled EADDRINUSE stack.
 server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(
-      `\n  ✗ Port ${PORT} is already in use — another TimeTracker (or the live preview) is\n` +
-        `    probably running. Stop it, or start this one elsewhere:  PORT=4322 npm start\n`
-    );
-    process.exit(1);
-  }
+  if (err.code === 'EADDRINUSE') portInUse();
   throw err;
 });
 
