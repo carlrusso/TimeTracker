@@ -25,6 +25,10 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4321;
+// Listen on loopback only by default: the app has no login, so binding every
+// interface would let anyone on the same network read and edit your time.
+// Set HOST=0.0.0.0 to deliberately expose it (e.g. to reach it from a phone).
+const HOST = process.env.HOST || '127.0.0.1';
 
 const app = express();
 app.use(express.json());
@@ -874,8 +878,9 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Internal server error.' });
 });
 
-const server = app.listen(PORT, () => {
-  console.log(`\n  ⏱  TimeTracker running at  http://localhost:${PORT}`);
+const server = app.listen(PORT, HOST, () => {
+  const shown = HOST === '127.0.0.1' ? 'localhost' : HOST;
+  console.log(`\n  ⏱  TimeTracker running at  http://${shown}:${PORT}`);
   console.log(`     database: ${DB_PATH}\n`);
 });
 
