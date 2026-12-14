@@ -1,4 +1,5 @@
 import express from 'express';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { db, DB_PATH } from './db.js';
@@ -878,6 +879,27 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Internal server error.' });
 });
 
+function portInUse() {
+  console.error(
+    `\n  ✗ Port ${PORT} is already in use — another TimeTracker (or the live preview) is\n` +
+      `    probably running. Stop it, or start this one elsewhere:  PORT=4322 npm start\n`
+  );
+  process.exit(1);
+}
+
+// Knock before binding. macOS lets this process bind 127.0.0.1:PORT even while
+// another one holds the port on every interface (an older copy, or one started
+// with HOST=0.0.0.0), so EADDRINUSE alone would let two servers share data.db.
+const portTaken = await new Promise((resolve) => {
+  const probe = net.connect({ host: '127.0.0.1', port: PORT });
+  probe.once('connect', () => {
+    probe.destroy();
+    resolve(true);
+  });
+  probe.once('error', () => resolve(false));
+});
+if (portTaken) portInUse();
+
 const server = app.listen(PORT, HOST, () => {
   const shown = HOST === '127.0.0.1' ? 'localhost' : HOST;
   console.log(`\n  ⏱  TimeTracker running at  http://${shown}:${PORT}`);
@@ -886,13 +908,7 @@ const server = app.listen(PORT, HOST, () => {
 
 // Fail loudly (and with advice) instead of dumping an unhandled EADDRINUSE stack.
 server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(
-      `\n  ✗ Port ${PORT} is already in use — another TimeTracker (or the live preview) is\n` +
-        `    probably running. Stop it, or start this one elsewhere:  PORT=4322 npm start\n`
-    );
-    process.exit(1);
-  }
+  if (err.code === 'EADDRINUSE') portInUse();
   throw err;
 });
 
