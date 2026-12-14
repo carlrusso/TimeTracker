@@ -9,6 +9,8 @@ no telemetry: the app is a small local web server, and all your data lives in a
 single SQLite file (`data.db`) in this folder. By default the server only
 accepts connections from your own machine, not from others on your network.
 
+![TimeTracker's Track view: project cards with timers and daily notes, one timer running, and the day timeline below](docs/screenshot.png)
+
 ## Requirements
 
 - [Node.js](https://nodejs.org/) 20 or newer (developed on Node 22).
