@@ -20,7 +20,6 @@ import {
   reportCsv,
   reportFilename,
   rangeLabel,
-  defaultRange,
 } from './report.js';
 
 // ---- tiny helpers ---------------------------------------------------------
@@ -657,12 +656,10 @@ async function loadSummary() {
 
 // ---- client report --------------------------------------------------------
 // Pick a date range and a client; the text and CSV are rebuilt from /api/report
-// for that range (see report.js). The client and the last range sent are
-// remembered, so a recurring report opens on the right client and on the days
-// since the last one.
+// for that range (see report.js). It opens with no start date and today as the
+// end, so you pick where it starts; only the client is remembered.
 
 const REPORT_KEY = 'reportClient';
-const REPORT_SENT_KEY = 'reportLastSent';
 let reportData = null; // last /api/report payload for the dates in the panel
 
 function readStored(key) {
@@ -682,11 +679,6 @@ function writeStored(key, value) {
 function savedReportClient() {
   const id = readStored(REPORT_KEY);
   return Number.isInteger(id) ? id : null;
-}
-
-function lastSentRange() {
-  const r = readStored(REPORT_SENT_KEY);
-  return r && typeof r.from === 'string' && typeof r.to === 'string' ? r : null;
 }
 
 // The picked client as a one-element list (buildReport takes a list), or [].
@@ -744,11 +736,6 @@ function renderReportProjects() {
   }
 }
 
-function renderLastSent() {
-  const last = lastSentRange();
-  $('#reportLastSent').textContent = last ? `Last sent: ${rangeLabel(last.from, last.to)}` : '';
-}
-
 async function loadReport() {
   // Neither date may be after today. The pickers' max stops choosing one, but
   // a date can still be typed in, so pull it back here too.
@@ -759,13 +746,17 @@ async function loadReport() {
   }
   const from = $('#reportFrom').value;
   const to = $('#reportTo').value;
+  // Clear the old report and mute Copy/Download until this range arrives, so
+  // neither acts on the previous dates (or on nothing) mid-load.
   reportData = null;
+  updateReport();
   if (!from || !to || from > to) {
     $('#reportTitle').textContent = 'Client report';
     $('#reportProjects').innerHTML = '';
     $('#reportNoProjects').hidden = true;
     updateReport();
-    setReportStatus(from > to ? 'The start date is after the end date.' : 'Pick both dates.', true);
+    if (from && to) setReportStatus('The start date is after the end date.', true);
+    else setReportStatus(from ? 'Pick an end date.' : 'Pick a start date.');
     return;
   }
   $('#reportTitle').textContent = `Client report: ${rangeLabel(from, to)}`;
@@ -777,6 +768,7 @@ async function loadReport() {
     renderReportProjects();
     updateReport();
   } catch (err) {
+    if ($('#reportFrom').value !== from || $('#reportTo').value !== to) return;
     updateReport();
     setReportStatus(err.message, true);
   }
@@ -785,16 +777,13 @@ async function loadReport() {
 async function openReport() {
   // A note still in its autosave debounce belongs in the report.
   await flushNotes();
-  const week = summary
-    ? { from: summary.weekStart, to: summary.weekEnd }
-    : { from: todayStr(), to: todayStr() };
-  const range = defaultRange({ lastSent: lastSentRange(), week, today: todayStr() });
-  $('#reportFrom').value = range.from;
-  $('#reportTo').value = range.to;
-  renderLastSent();
+  // You always choose where the report starts; it runs through today unless
+  // you pick an earlier end.
+  $('#reportFrom').value = '';
+  $('#reportTo').value = todayStr();
   $('#reportModal').hidden = false;
   await loadReport();
-  $('#reportCopyBtn').focus();
+  $('#reportFrom').focus();
 }
 
 function closeReport() {
@@ -802,15 +791,8 @@ function closeReport() {
   $('#reportBtn').focus();
 }
 
-// Copying or downloading counts as sending: the next report starts the day
-// after this one ends.
-function markReportSent() {
-  if (!reportData) return;
-  writeStored(REPORT_SENT_KEY, { from: reportData.days[0], to: reportData.days.at(-1) });
-  renderLastSent();
-}
-
 async function copyReport() {
+  if (!reportData) return;
   const text = $('#reportText').value;
   let ok = true;
   try {
@@ -822,12 +804,12 @@ async function copyReport() {
     ok = document.execCommand('copy');
     if (ok) ta.setSelectionRange(0, 0);
   }
-  if (ok) markReportSent();
   // On failure the text is left selected, ready for ⌘C.
   setReportStatus(ok ? 'Copied ✓' : 'Couldn’t copy — the text is selected, press ⌘C', !ok);
 }
 
 function downloadReportCsv() {
+  if (!reportData) return;
   const report = currentReport();
   // BOM so Excel reads UTF-8, matching the server's CSV exports.
   const blob = new Blob(['\ufeff' + reportCsv(report)], { type: 'text/csv;charset=utf-8' });
@@ -839,7 +821,6 @@ function downloadReportCsv() {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  markReportSent();
   setReportStatus('Downloaded ✓');
 }
 

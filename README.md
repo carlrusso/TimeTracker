@@ -83,10 +83,10 @@ To use a different port: `PORT=5000 npm start`.
   reverses it if you need to make a correction.
 - **Client report** — from the weekly Summary, pick a date range and a client
   (one project), and get its billed hours (each day rounded to the nearest
-  ¼ hr, as on the invoice) and daily notes as paste-ready text, or as a CSV. It
-  opens on the day after the last report you copied or downloaded, through
-  today — send every Thursday night and each report runs Friday to Thursday.
-  The client you picked is remembered too.
+  ¼ hr, as on the invoice) and daily notes as paste-ready text, or as a CSV. You
+  choose the start date each time; the end defaults to today and can be moved
+  earlier, so a report can cover any range, such as Friday to Thursday. Neither
+  date can be after today. The client you picked last is remembered.
 - **CSV exports** — the week's detail from Summary, all time ever, and monthly
   summary / detail / combined reports for invoicing.
 

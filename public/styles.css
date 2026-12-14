@@ -808,7 +808,6 @@ table.detail tbody tr.day-start:first-child th { border-top: none; }
   color-scheme: dark;
 }
 .report-range input[type="date"]:focus { outline: none; border-color: var(--accent); }
-.report-last-sent { font-size: 12px; }
 .report-none { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
 .report-projects {
   border: 1px solid var(--border);

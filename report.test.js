@@ -14,8 +14,8 @@ const H = 60 * MIN;
 const empty7 = () => [0, 0, 0, 0, 0, 0, 0];
 const blank7 = () => ['', '', '', '', '', '', ''];
 
-// An /api/report-shaped payload for Fri 6 – Thu 12 Nov 2026: a report sent on
-// a Thursday night, covering the Friday before through that Thursday.
+// An /api/report-shaped payload for Fri 6 – Thu 12 Nov 2026: a report run
+// Friday to Thursday rather than on a Monday-to-Sunday week.
 function data() {
   return {
     from: '2026-11-06',
@@ -140,65 +140,4 @@ test('reportFilename names the project when there is only one', () => {
     reportFilename(buildReport(data(), [1, 3])),
     'timetracker_report_2026-11-06_to_2026-11-12.csv'
   );
-});
-
-test('defaultRange continues from the last report sent through today', async () => {
-  const { defaultRange } = await import('./public/report.js');
-  const week = { from: '2026-11-09', to: '2026-11-15' };
-  // Sent Thu Nov 5 covering Oct 30 – Nov 5; opened again Thu Nov 12.
-  assert.deepEqual(
-    defaultRange({ lastSent: { from: '2026-10-30', to: '2026-11-05' }, week, today: '2026-11-12' }),
-    { from: '2026-11-06', to: '2026-11-12' }
-  );
-  // Across a month end.
-  assert.deepEqual(
-    defaultRange({ lastSent: { from: '2026-10-23', to: '2026-10-31' }, week, today: '2026-11-06' }),
-    { from: '2026-11-01', to: '2026-11-06' }
-  );
-});
-
-test('defaultRange reopens the last report on the day it was sent', async () => {
-  const { defaultRange } = await import('./public/report.js');
-  const lastSent = { from: '2026-11-06', to: '2026-11-12' };
-  assert.deepEqual(
-    defaultRange({ lastSent, week: { from: '2026-11-09', to: '2026-11-15' }, today: '2026-11-12' }),
-    lastSent
-  );
-});
-
-test('defaultRange falls back to the Summary week, up to today, when nothing has been sent', async () => {
-  const { defaultRange } = await import('./public/report.js');
-  // A past week is used whole.
-  const past = { from: '2026-10-26', to: '2026-11-01' };
-  assert.deepEqual(defaultRange({ lastSent: null, week: past, today: '2026-11-06' }), past);
-  // This week stops at today (Fri), not Sunday.
-  assert.deepEqual(
-    defaultRange({ lastSent: null, week: { from: '2026-11-02', to: '2026-11-08' }, today: '2026-11-06' }),
-    { from: '2026-11-02', to: '2026-11-06' }
-  );
-  // A future week on screen collapses to today.
-  assert.deepEqual(
-    defaultRange({ lastSent: null, week: { from: '2026-11-09', to: '2026-11-15' }, today: '2026-11-06' }),
-    { from: '2026-11-06', to: '2026-11-06' }
-  );
-});
-
-test('defaultRange never ends after today, even if a future range was sent', async () => {
-  const { defaultRange } = await import('./public/report.js');
-  assert.deepEqual(
-    defaultRange({
-      lastSent: { from: '2026-11-06', to: '2026-11-12' },
-      week: { from: '2026-11-02', to: '2026-11-08' },
-      today: '2026-11-06',
-    }),
-    { from: '2026-11-06', to: '2026-11-06' }
-  );
-});
-
-test('clampRange leaves a past range alone and pulls a future end back to today', async () => {
-  const { clampRange } = await import('./public/report.js');
-  const today = '2026-11-06';
-  assert.deepEqual(clampRange({ from: '2026-11-01', to: '2026-11-05' }, today), { from: '2026-11-01', to: '2026-11-05' });
-  assert.deepEqual(clampRange({ from: '2026-11-01', to: '2026-11-20' }, today), { from: '2026-11-01', to: today });
-  assert.deepEqual(clampRange({ from: '2026-11-10', to: '2026-11-20' }, today), { from: today, to: today });
 });
