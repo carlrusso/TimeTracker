@@ -146,3 +146,7 @@ git config core.hooksPath .githooks
 ```
 
 Bypass it in a pinch with `git push --no-verify`.
+
+## License
+
+[MIT](LICENSE) © 2026 Carl Russo

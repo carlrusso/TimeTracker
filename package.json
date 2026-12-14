@@ -2,6 +2,7 @@
   "name": "timetracker",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "A simple local time tracker: projects, timers, and daily notes.",
   "scripts": {
