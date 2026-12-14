@@ -199,14 +199,20 @@ export function rollupWeek(dailyByProject, { rounding = true } = {}) {
 //   weekStart  "YYYY-MM-DD" Monday of the week
 //   entries    [{ projectId, startTime, endTime }]  completed entries (ms epoch)
 //   active     { projectId, startTime } | null      the running timer, if any
+//   notes      [{ project_id, date, content }]       date is "YYYY-MM-DD"
 //   names      Map(projectId -> name)
 //   activeIds  Set(projectId) of non-archived projects (for the archived flag)
 //   now        epoch ms used to measure the running timer's duration
 //   rounding   quarter-hour round each day before summing the totals
+//
+// Each project also carries `notes`, a 7-slot array of that day's note ('' when
+// none). A note alone lists its project, as it does in the Month view's daily
+// detail, so an archived project with a note but no time that week still shows.
 export function summarizeWeek({
   weekStart,
   entries = [],
   active = null,
+  notes = [],
   names = new Map(),
   activeIds = new Set(),
   now = Date.now(),
@@ -226,14 +232,23 @@ export function summarizeWeek({
   for (const e of entries) bump(e.projectId, e.endTime - e.startTime, localDate(e.startTime));
   if (active) bump(active.projectId, now - active.startTime, localDate(active.startTime));
 
+  const notesByPid = new Map(); // pid -> string[7]
+  for (const n of notes) {
+    const i = dayIndex.get(n.date);
+    if (i === undefined || !n.content) continue;
+    if (!notesByPid.has(n.project_id)) notesByPid.set(n.project_id, ['', '', '', '', '', '', '']);
+    notesByPid.get(n.project_id)[i] = n.content;
+  }
+
   const nameOf = (pid) => names.get(pid) || `#${pid}`;
-  const includeIds = new Set([...activeIds, ...dailyByPid.keys()]);
+  const includeIds = new Set([...activeIds, ...dailyByPid.keys(), ...notesByPid.keys()]);
   const projects = [...includeIds]
     .map((pid) => ({
       id: pid,
       name: nameOf(pid),
       archived: !activeIds.has(pid),
       daily: dailyByPid.get(pid) || [0, 0, 0, 0, 0, 0, 0],
+      notes: notesByPid.get(pid) || ['', '', '', '', '', '', ''],
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 

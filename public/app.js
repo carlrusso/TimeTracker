@@ -113,6 +113,7 @@ let selectedMonth = todayStr().slice(0, 7); // YYYY-MM shown in the billing view
 let currentView = 'tracker';
 let state = { date: selectedDate, today: true, activeEntry: null, projects: [], entries: [] };
 let summary = null; // last loaded summary payload (for export range)
+const expandedNoteRows = new Set(); // project ids whose Summary notes are open
 const pendingNoteTimers = new Map(); // projectId -> { timer, date }
 let modalProjectId = null; // project whose entries are open in the editor
 
@@ -620,6 +621,9 @@ function weekRangeLabel(start, end) {
 }
 
 async function loadSummary() {
+  // A note typed in Track may still be in its autosave debounce; save it first
+  // so the Summary neither misses it nor flags that day as note-less.
+  await flushNotes();
   summary = await api('GET', `/api/summary?week=${selectedWeek}`);
   $('#weekLabel').textContent = weekRangeLabel(summary.weekStart, summary.weekEnd);
   renderSummary(summary);
@@ -661,16 +665,34 @@ function renderSummary(data) {
     { rounding: false }
   );
 
+  // A project with notes this week gets a chevron that opens a row beneath it
+  // listing them by day, and a noted cell shows its note as a tooltip. A dot
+  // flags the opposite: a day with time on screen but no note written yet.
   const body = data.projects
     .map((p, pi) => {
       const cells = p.daily
         .map((ms, i) => {
           const isToday = data.days[i] === data.today;
-          return `<td class="${isToday ? 'is-today' : ''}">${summaryCell(ms) || '<span class="zero">–</span>'}</td>`;
+          const shown = summaryCell(ms);
+          const cls = [
+            isToday && 'is-today',
+            p.notes[i] && 'has-note',
+            shown && !p.notes[i] && 'needs-note',
+          ].filter(Boolean).join(' ');
+          return `<td class="${cls}">${shown || '<span class="zero">–</span>'}</td>`;
         })
         .join('');
       const tag = p.archived ? ' <span class="arch-tag">archived</span>' : '';
-      return `<tr><th class="row-name"><span></span>${tag}</th>${cells}<td class="row-total">${summaryCell(rowTotals[pi]) || zero}</td></tr>`;
+      const hasNotes = p.notes.some(Boolean);
+      const open = hasNotes && expandedNoteRows.has(p.id);
+      const toggle = hasNotes
+        ? `<button class="note-toggle" type="button" aria-expanded="${open}" aria-controls="notes-${p.id}" title="${open ? 'Hide' : 'Show'} notes"></button>`
+        : '<span class="note-toggle-gap"></span>';
+      const row = `<tr data-pid="${p.id}"><th class="row-name">${toggle}<span class="proj-name"></span>${tag}</th>${cells}<td class="row-total">${summaryCell(rowTotals[pi]) || zero}</td></tr>`;
+      const notes = hasNotes
+        ? `<tr class="note-row" id="notes-${p.id}" data-pid="${p.id}"${open ? '' : ' hidden'}><td colspan="${data.days.length + 2}"><ul class="week-notes"></ul></td></tr>`
+        : '';
+      return row + notes;
     })
     .join('');
 
@@ -688,10 +710,46 @@ function renderSummary(data) {
       <tfoot><tr><th class="row-name">Total</th>${footCells}<td class="row-total">${summaryCell(grandTotal) || zero}</td></tr></tfoot>
     </table>`;
 
-  // Fill project names safely (avoid HTML injection from names).
-  wrap.querySelectorAll('tbody .row-name span').forEach((el, i) => {
-    el.textContent = data.projects[i].name;
-  });
+  // Fill project names and notes as text (avoid HTML injection from user content).
+  const byId = new Map(data.projects.map((p) => [p.id, p]));
+  for (const tr of wrap.querySelectorAll('tbody tr[data-pid]:not(.note-row)')) {
+    const p = byId.get(Number(tr.dataset.pid));
+    tr.querySelector('.proj-name').textContent = p.name;
+    // cells[0] is the name header, so day i sits at cells[i + 1].
+    p.notes.forEach((note, i) => {
+      const td = tr.cells[i + 1];
+      if (note) td.title = note;
+      else if (td.classList.contains('needs-note')) td.title = 'No note for this day';
+    });
+  }
+  for (const tr of wrap.querySelectorAll('tbody tr.note-row')) {
+    const p = byId.get(Number(tr.dataset.pid));
+    const list = tr.querySelector('.week-notes');
+    p.notes.forEach((note, i) => {
+      if (!note) return;
+      const li = document.createElement('li');
+      const day = document.createElement('span');
+      day.className = 'week-note-day';
+      day.textContent = `${WEEKDAYS[i]} ${Number(data.days[i].split('-')[2])}`;
+      const text = document.createElement('span');
+      text.className = 'week-note-text';
+      text.textContent = note;
+      li.append(day, text);
+      list.append(li);
+    });
+  }
+
+  for (const btn of wrap.querySelectorAll('.note-toggle')) {
+    btn.addEventListener('click', () => {
+      const pid = Number(btn.closest('tr').dataset.pid);
+      const open = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', String(open));
+      btn.title = `${open ? 'Hide' : 'Show'} notes`;
+      $(`#notes-${pid}`).hidden = !open;
+      if (open) expandedNoteRows.add(pid);
+      else expandedNoteRows.delete(pid);
+    });
+  }
 }
 
 function exportCsv(from, to) {
@@ -720,6 +778,7 @@ function addMonths(month, n) {
 }
 
 async function loadMonth() {
+  await flushNotes(); // the daily detail lists notes too; see loadSummary
   const data = await api('GET', `/api/summary/month?month=${selectedMonth}`);
   $('#monthLabel').textContent = monthLabel(data.month);
   renderApproval(data);
@@ -797,7 +856,7 @@ function renderMonth(data) {
     .map((p) => {
       const tag = p.archived ? ' <span class="arch-tag">archived</span>' : '';
       return `<tr>
-        <th class="row-name"><span></span>${tag}</th>
+        <th class="row-name"><span class="proj-name"></span>${tag}</th>
         <td>${p.daysWorked}</td>
         <td>${formatHM(p.billedMs) || '0:00'}</td>
         <td class="row-total">${(p.billedMs / 3600000).toFixed(2)}</td>
@@ -819,8 +878,9 @@ function renderMonth(data) {
       </tr></tfoot>
     </table>`;
 
-  // Fill project names safely (avoid HTML injection from names).
-  wrap.querySelectorAll('tbody .row-name span').forEach((el, i) => {
+  // Fill project names safely (avoid HTML injection from names). Selected by
+  // class: a bare span would also match the "archived" tag and shift the names.
+  wrap.querySelectorAll('tbody .proj-name').forEach((el, i) => {
     el.textContent = data.projects[i].name;
   });
 }
@@ -903,9 +963,9 @@ async function renderEntries() {
   // approved month disables the lot. The server refuses these regardless; this
   // is the affordance, and the status line says why.
   const locked = !!state.locked;
-  $('#addEntryBtn').disabled = locked;
   $('#newStart').disabled = locked;
   $('#newEnd').disabled = locked;
+  syncAddButton();
   const status = $('#entryStatus');
   status.classList.toggle('warn', locked);
   if (locked) {
@@ -935,7 +995,17 @@ async function renderEntries() {
     if (locked) {
       for (const el of row.querySelectorAll('button, input')) el.disabled = true;
     } else {
-      row.querySelector('.entry-save').addEventListener('click', () => saveEntry(e, row, running));
+      // Save is muted until a time actually differs from what is stored, so an
+      // untouched row doesn't invite a pointless (or accidental) write.
+      const saveBtn = row.querySelector('.entry-save');
+      const inputs = [...row.querySelectorAll('input[type="time"]')];
+      const original = inputs.map((el) => el.value);
+      const syncSave = () => {
+        saveBtn.disabled = inputs.every((el, i) => el.value === original[i]);
+      };
+      syncSave();
+      for (const el of inputs) el.addEventListener('input', syncSave);
+      saveBtn.addEventListener('click', () => saveEntry(e, row, running));
       row.querySelector('.entry-del').addEventListener('click', () => deleteEntry(e.id));
     }
 
@@ -949,6 +1019,13 @@ async function renderEntries() {
       .addEventListener('click', () => toggleReassign(wrap, e, running));
     list.appendChild(wrap);
   }
+}
+
+// Add only lights up once there is a complete block to add. The approved-month
+// lock wins regardless of what is typed.
+function syncAddButton() {
+  $('#addEntryBtn').disabled =
+    !!state.locked || !($('#newStart').value && $('#newEnd').value);
 }
 
 // ---- reassigning time to another project ---------------------------------
@@ -991,9 +1068,12 @@ function toggleReassign(wrap, entry, running) {
 
   // Live description of what the Move button will do, so a partial move is
   // visible before it is committed.
+  const goBtn = panel.querySelector('.reassign-go');
   const updateHint = () => {
     const chosen = select.selectedOptions[0]?.value ? select.selectedOptions[0].textContent : null;
     const name = chosen ?? 'another project';
+    // Move has nowhere to go until a project is picked, so it stays muted.
+    goBtn.disabled = !chosen;
     if (running) {
       hint.textContent = chosen
         ? `Moves this running timer to ${name}; it keeps running.`
@@ -1022,9 +1102,7 @@ function toggleReassign(wrap, entry, running) {
     el?.addEventListener('input', updateHint);
   }
   panel.querySelector('.reassign-cancel').addEventListener('click', () => panel.remove());
-  panel
-    .querySelector('.reassign-go')
-    .addEventListener('click', () => reassignEntry(entry, running, select, fromInput, toInput));
+  goBtn.addEventListener('click', () => reassignEntry(entry, running, select, fromInput, toInput));
 
   wrap.appendChild(panel);
   select.focus();
@@ -1280,6 +1358,8 @@ $('#exportMonthCombinedBtn').addEventListener('click', () => {
 
 $('#entryModalClose').addEventListener('click', closeEntryModal);
 $('#addEntryBtn').addEventListener('click', addEntry);
+$('#newStart').addEventListener('input', syncAddButton);
+$('#newEnd').addEventListener('input', syncAddButton);
 $('#entryModal').addEventListener('click', (e) => {
   if (e.target.id === 'entryModal') closeEntryModal(); // click outside the dialog
 });
