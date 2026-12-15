@@ -6,7 +6,7 @@ summaries, client reports and CSV exports for invoicing.
 
 It runs entirely on your own computer. There's no account, no cloud service and
 no telemetry: the app is a small local web server, and all your data lives in a
-single SQLite file (`data.db`) in this folder. By default the server only
+single SQLite file (`data.db`). By default the server only
 accepts connections from your own machine, not from others on your network.
 
 ![TimeTracker's Track view: project cards with timers and daily notes, one timer running, and the day timeline below](docs/screenshot.png)
